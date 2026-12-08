@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RHAITech Cost Estimator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><strong>RHAITech</strong><span>Metal Cost Estimator</span></header>
+  <main>
+    <form id="login" class="card">
+      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+      <button>Open</button>
+    </form>
+
+    <div id="app" hidden>
+      <section class="card">
+        <h2>1. Upload drawing</h2>
+        <input id="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+        <img id="preview" alt="Uploaded drawing" hidden>
+        <button id="read" type="button">Read drawing with AI</button>
+      </section>
+
+      <section class="card">
+        <h2>2. Check the values</h2>
+        <p class="hint">The AI can misread a drawing. Correct anything wrong before pricing.</p>
+        <div id="notes"></div>
+        <form id="part"><div id="fields" class="grid"></div><button>Calculate cost</button></form>
+      </section>
+
+      <section class="card" id="result" hidden>
+        <h2>3. RHAITech estimate</h2>
+        <table id="quote"></table>
+        <p class="hint">Estimate only. Final price may change after technical review.</p>
+        <button type="button" id="print">Print / save as PDF</button>
+      </section>
+
+      <details class="card">
+        <summary>Rate card (Rs)</summary>
+        <p class="hint">Starting values are rough. Replace them with your own rates.</p>
+        <form id="ratesForm"><div id="rates"></div><button>Save rates</button></form>
+      </details>
+    </div>
+
+    <p id="message" role="status"></p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

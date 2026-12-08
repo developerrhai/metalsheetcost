@@ -1,0 +1,10 @@
+{
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://dnyansagarclasses.rhaitech.online/metalcost/api/:path*"
+    }
+  ]
+}

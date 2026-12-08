@@ -1,0 +1,16 @@
+{
+  "materials": {
+    "ms":        { "label": "Mild steel / CRCA",   "density": 7.85, "sheet": 75,  "bar": 70,  "casting": 120, "machiningFactor": 1.0 },
+    "ss304":     { "label": "Stainless steel 304", "density": 8.0,  "sheet": 205, "bar": 220, "casting": 475, "machiningFactor": 1.6 },
+    "ss316":     { "label": "Stainless steel 316", "density": 8.0,  "sheet": 343, "bar": 360, "casting": 650, "machiningFactor": 1.7 },
+    "aluminium": { "label": "Aluminium",           "density": 2.7,  "sheet": 300, "bar": 320, "casting": 380, "machiningFactor": 0.6 },
+    "brass":     { "label": "Brass",               "density": 8.5,  "sheet": 650, "bar": 600, "casting": 700, "machiningFactor": 0.7 },
+    "cast_iron": { "label": "Cast iron",           "density": 7.2,  "sheet": 0,   "bar": 110, "casting": 110, "machiningFactor": 0.9 }
+  },
+  "machining": { "hourRate": 500, "setupMinutes": 60, "minutesPerHole": 4, "minutesPerFace": 10, "removalCm3PerMinute": 15, "stockAllowancePct": 10 },
+  "casting": { "extraWeightPct": 10, "patternCost": 8000 },
+  "sheet": { "scrapPct": 15, "cutPerMetrePerMm": 20, "perPierce": 2, "perBend": 12, "weldPerMetre": 150, "finishPerM2": 180, "setupCost": 500 },
+  "overheadPct": 10,
+  "profitPct": 15,
+  "gstPct": 18
+}

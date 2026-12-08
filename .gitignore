@@ -1,0 +1,7 @@
+.env
+node_modules/
+data/
+samples/
+*.log
+*.pem
+deploy_to_ec2.ps1
