@@ -12,13 +12,11 @@ function num(value, name) {
   return n;
 }
 
-function estimate(part, rates) {
+// Direct cost of making one piece, before overhead and profit
+function makeLines(part, rates, quantity) {
   const material = Object.hasOwn(rates.materials, part.material) ? rates.materials[part.material] : null;
   if (!material) throw new InputError('Choose a material');
   if (!PROCESSES.includes(part.process)) throw new InputError('Choose a process');
-
-  const quantity = num(part.quantity, 'Quantity') || 1;
-  if (!Number.isInteger(quantity)) throw new InputError('Quantity must be a whole number');
 
   const lines = [];
   const add = (label, amount, detail) => {
@@ -82,6 +80,59 @@ function estimate(part, rates) {
     add('Finishing', area * s.finishPerM2, `${area} m2 x Rs ${s.finishPerM2}/m2`);
     add('Setup', s.setupCost / quantity, `Rs ${s.setupCost} shared over ${quantity} pcs`);
   }
+
+  return { lines, weightKg };
+}
+
+// Cost of one assembly: parts made, parts bought, then fitting, welding and finishing
+function assemblyLines(part, rates, quantity) {
+  const components = Array.isArray(part.components) ? part.components : [];
+  if (!components.length || components.length > 200) throw new InputError('An assembly needs 1 to 200 parts');
+  const lines = [];
+  const add = (label, amount, detail) => {
+    if (amount > 0) lines.push({ label, amount: round(amount), detail });
+  };
+  let weightKg = 0;
+  let pieces = 0;
+  for (const item of components) {
+    const name = String(item?.name || 'Part').slice(0, 80);
+    try {
+      const each = num(item.qty, 'Quantity');
+      if (!Number.isInteger(each) || !each) throw new InputError('Quantity must be a whole number, 1 or more');
+      pieces += each;
+      if (item.type === 'buy') {
+        if (item.price === undefined || item.price === '' || item.price === null) throw new InputError('Enter the buying price');
+        const price = num(item.price, 'Price');
+        add(name, price * each, `bought out: ${each} x Rs ${price}`);
+      } else {
+        const made = makeLines(item, rates, each * quantity);
+        const cost = made.lines.reduce((sum, line) => sum + line.amount, 0);
+        weightKg += made.weightKg * each;
+        add(name, cost * each, `made: ${each} x Rs ${round(cost)}`);
+      }
+    } catch (error) {
+      if (error instanceof InputError) throw new InputError(`${name}: ${error.message}`);
+      throw error;
+    }
+  }
+  const a = rates.assembly;
+  const blank = part.assemblyMinutes === undefined || part.assemblyMinutes === '' || part.assemblyMinutes === null;
+  const minutes = blank ? pieces * a.minutesPerPart : num(part.assemblyMinutes, 'Fitting time');
+  add('Fitting and assembly', (minutes / 60) * a.hourRate, `${round(minutes)} min x Rs ${a.hourRate}/hour`);
+  const weldM = num(part.weldLengthMm, 'Weld length') / 1000;
+  add('Welding', weldM * rates.sheet.weldPerMetre, `${round(weldM)} m x Rs ${rates.sheet.weldPerMetre}/m`);
+  const area = num(part.finishAreaM2, 'Finish area');
+  add('Finishing', area * rates.sheet.finishPerM2, `${area} m2 x Rs ${rates.sheet.finishPerM2}/m2`);
+  return { lines, weightKg };
+}
+
+function estimate(part, rates) {
+  const quantity = num(part.quantity, 'Quantity') || 1;
+  if (!Number.isInteger(quantity)) throw new InputError('Quantity must be a whole number');
+  const { lines, weightKg } = part.process === 'assembly' ? assemblyLines(part, rates, quantity) : makeLines(part, rates, quantity);
+  const add = (label, amount, detail) => {
+    if (amount > 0) lines.push({ label, amount: round(amount), detail });
+  };
 
   const direct = lines.reduce((sum, line) => sum + line.amount, 0);
   const overhead = (direct * rates.overheadPct) / 100;

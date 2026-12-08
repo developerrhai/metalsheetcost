@@ -91,6 +91,35 @@ function similar(jobs, part, weightKg, excludeId) {
     }));
 }
 
+const cosine = (a, b) => {
+  let ab = 0, aa = 0, bb = 0;
+  for (let i = 0; i < a.length; i++) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; }
+  return ab / Math.sqrt(aa * bb);
+};
+
+// Retrieval: the checked drawings that look most like the new one
+function lookAlikes(jobs, vector, vectorOf, ownHash, limit = 3, minimum = 0.85) {
+  if (!vector) return [];
+  return reviewed(jobs)
+    .filter((j) => j.fileHash && j.fileHash !== ownHash)
+    .map((job) => {
+      const other = vectorOf(job.fileHash);
+      return { job, score: other ? cosine(vector, other) : 0 };
+    })
+    .filter((m) => m.score >= minimum)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+// The confirmed facts of one past part, as a line for the AI
+function describe({ job }) {
+  const { part } = job;
+  const values = (FIELDS[part.process] ?? []).filter((f) => Number(part[f])).map((f) => `${f} ${part[f]}`);
+  const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').slice(0, 200);
+  const note = job.note ? `. Estimator note: ${clean(job.note)}` : '';
+  return `"${clean(job.partName)}": process ${part.process}, material ${part.material}, ${values.join(', ')}${note}`;
+}
+
 function insights(jobs) {
   const checked = reviewed(jobs);
   const score = (list) => {
@@ -112,7 +141,7 @@ function insights(jobs) {
     wonValue: won.reduce((sum, j) => sum + j.quote.total, 0),
     winRate: decided.length ? Math.round((100 * won.length) / decided.length) : null,
     lessons: lessons(jobs).length,
-    calibration: Object.keys(FIELDS).map((process) => {
+    calibration: [...Object.keys(FIELDS), 'assembly'].map((process) => {
       const priced = jobs.filter((j) => j.actualPrice > 0 && j.part.process === process && j.quote.perPiece > 0);
       return {
         process,
@@ -123,4 +152,4 @@ function insights(jobs) {
   };
 }
 
-module.exports = { compare, corrections, lessons, calibration, similar, insights };
+module.exports = { compare, corrections, lessons, calibration, similar, insights, reviewed, lookAlikes, describe };

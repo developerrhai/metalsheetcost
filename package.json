@@ -9,6 +9,12 @@
     "test": "node --test test/app.test.js",
     "read-samples": "node --env-file=.env test/read-samples.js"
   },
-  "engines": { "node": ">=20.6" },
-  "dependencies": { "better-sqlite3": "^11.7.0", "express": "^4.21.2" }
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "express": "^4.21.2",
+    "occt-import-js": "^0.0.23"
+  }
 }

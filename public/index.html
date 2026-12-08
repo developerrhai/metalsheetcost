@@ -33,15 +33,15 @@
     <main>
       <section id="view-new">
         <div class="page-head">
-          <div><h2 id="title">New estimate</h2><p id="subtitle">Upload a drawing, check the values, get the price.</p></div>
+          <div><h2 id="title">New estimate</h2><p id="subtitle">Upload a drawing or 3D model, check the values, get the price.</p></div>
           <ol class="steps"><li id="step1">Upload</li><li id="step2">Check</li><li id="step3">Save</li></ol>
         </div>
 
         <label id="drop" class="drop">
-          <input id="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+          <input id="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.stp,.step">
           <div class="drop-icon">⇪</div>
-          <strong>Drop a drawing here, or click to choose</strong>
-          <span>PNG, JPG, WEBP or PDF. You can also paste a screenshot with Ctrl+V.</span>
+          <strong>Drop a drawing or 3D model here, or click to choose</strong>
+          <span>3D: STP / STEP, single part or assembly. Drawing: PNG, JPG, WEBP or PDF, or paste with Ctrl+V.</span>
         </label>
         <p class="center"><button type="button" id="manual" class="btn link">No drawing? Enter values yourself</button></p>
 
@@ -52,10 +52,10 @@
               <button type="button" class="btn ghost" id="zoomFit">Fit</button>
               <button type="button" class="btn ghost" id="zoomIn" aria-label="Zoom in">＋</button>
               <button type="button" class="btn ghost push" id="reread">Read again with AI</button>
-              <button type="button" class="btn ghost" id="change">New drawing</button>
+              <button type="button" class="btn ghost" id="change">New file</button>
             </div>
             <div class="canvas" id="canvas"></div>
-            <div id="reading" class="reading" hidden><div class="spinner"></div><strong>Reading the drawing…</strong><span id="elapsed"></span></div>
+            <div id="reading" class="reading" hidden><div class="spinner"></div><strong id="readingText">Reading the drawing…</strong><span id="elapsed"></span></div>
           </div>
 
           <div class="panel">
@@ -64,7 +64,8 @@
             <form id="part" class="card">
               <h3>Check the values</h3>
               <div id="fields" class="grid"></div>
-              <details id="aiNotes" hidden><summary>What the AI read and assumed</summary><div id="notes"></div></details>
+              <div id="assembly" hidden></div>
+              <details id="aiNotes" hidden><summary id="notesTitle">What the AI read and assumed</summary><div id="notes"></div></details>
             </form>
 
             <div class="card price">
@@ -89,7 +90,7 @@
                 <label>Actual price per piece (₹)<input name="actualPrice" type="number" min="0" step="any" placeholder="Vendor or final price"></label>
               </div>
               <label>Note for the AI (optional)<textarea name="note" rows="2" placeholder="Example: we always cast this kind of bracket"></textarea></label>
-              <label class="check"><input type="checkbox" name="verified"> I checked the values against the drawing, so the app can learn from them</label>
+              <label class="check"><input type="checkbox" name="verified"> I checked the values against the drawing or model, so the app can learn from them</label>
               <div class="actions">
                 <button class="btn primary">Save quote</button>
                 <button type="button" class="btn" id="print" disabled>Print customer quote</button>
@@ -123,6 +124,7 @@
 
   <div id="printQuote"></div>
   <div id="toast" role="status" hidden></div>
+  <script src="viewer.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@
   "machining": { "hourRate": 500, "setupMinutes": 60, "minutesPerHole": 4, "minutesPerFace": 10, "removalCm3PerMinute": 15, "stockAllowancePct": 10 },
   "casting": { "extraWeightPct": 10, "patternCost": 8000 },
   "sheet": { "scrapPct": 15, "cutPerMetrePerMm": 20, "perPierce": 2, "perBend": 12, "weldPerMetre": 150, "finishPerM2": 180, "setupCost": 500 },
+  "assembly": { "hourRate": 300, "minutesPerPart": 2 },
   "overheadPct": 10,
   "profitPct": 15,
   "gstPct": 18

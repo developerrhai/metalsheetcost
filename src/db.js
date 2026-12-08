@@ -19,6 +19,11 @@ function openStore(dataDir) {
       file_hash TEXT, part_name TEXT, customer TEXT, note TEXT, status TEXT NOT NULL,
       verified INTEGER NOT NULL, actual_price REAL, part_json TEXT NOT NULL, quote_json TEXT NOT NULL, ai_json TEXT
     );
+    CREATE TABLE IF NOT EXISTS vectors (file_hash TEXT PRIMARY KEY, vector TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ai_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, file_hash TEXT NOT NULL, model TEXT,
+      answer_json TEXT NOT NULL, context_json TEXT, usage_json TEXT
+    );
   `);
 
   const toJob = (row) => row && {
@@ -64,6 +69,16 @@ function openStore(dataDir) {
       db.prepare(`INSERT OR REPLACE INTO readings (file_hash, mime, file_name, ai_json, model, created_at)
         VALUES (?, ?, ?, ?, ?, ?)`).run(hash, mime, fileName, ai ? JSON.stringify(ai) : null, model ?? null, new Date().toISOString());
     },
+    vector: (hash) => parse(db.prepare('SELECT vector FROM vectors WHERE file_hash = ?').get(hash)?.vector),
+    saveVector(hash, vector) {
+      db.prepare('INSERT OR REPLACE INTO vectors (file_hash, vector) VALUES (?, ?)').run(hash, JSON.stringify(vector));
+    },
+    // Every raw AI answer is kept, never overwritten
+    logAnswer({ hash, model, answer, context, usage }) {
+      db.prepare('INSERT INTO ai_log (created_at, file_hash, model, answer_json, context_json, usage_json) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(new Date().toISOString(), hash, model ?? null, JSON.stringify(answer), JSON.stringify(context), usage ? JSON.stringify(usage) : null);
+    },
+    answers: (hash) => db.prepare('SELECT * FROM ai_log WHERE file_hash = ? ORDER BY id').all(hash),
     jobs: () => db.prepare('SELECT * FROM jobs ORDER BY updated_at DESC, id DESC').all().map(toJob),
     job: (id) => toJob(db.prepare('SELECT * FROM jobs WHERE id = ?').get(id)),
     verifiedJobFor: (hash) => toJob(db.prepare(

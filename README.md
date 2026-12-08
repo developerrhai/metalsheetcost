@@ -1,7 +1,16 @@
 # RHAITech Metal Cost Estimator
 
-Upload a drawing (PNG, JPG, WEBP or PDF), check what the AI read, get an itemised cost.
-Gemini reads the drawing. `src/costing.js` calculates the price from the rate card.
+Upload a 3D model (STP / STEP, single part or assembly) or a drawing (PNG, JPG, WEBP or PDF),
+check the values, get an itemised cost. A 3D model is measured by `src/geometry.js` (no AI).
+Gemini reads 2D drawings. `src/costing.js` calculates the price from the rate card.
+
+## 3D models and assemblies
+
+- Size, volume, holes, sheet thickness, bends and cut length are measured from the solid.
+- The flat size of a bent part is an estimate. Sharp-corner bends (no radius) are not counted.
+- Material is not in the file, so the user chooses it.
+- An assembly becomes a parts list: made parts, bought-out parts, fitting, welding and finishing.
+- Limit 8 MB per STEP file: reading a 10 MB model needs about 700 MB of server memory.
 
 ## Run locally
 
@@ -32,6 +41,9 @@ No model is trained. The app uses your own records:
 
 - A drawing you already checked is filled with your confirmed values, without calling the AI.
 - Corrections and notes from checked quotes are sent to Gemini with each new drawing.
+- Retrieval (RAG): every drawing is turned into a vector (`gemini-embedding-2`). For a new drawing, up to 3
+  similar checked drawings are found and their confirmed values are sent to Gemini with it.
+- Every raw AI answer, with the context sent, is kept in the `ai_log` table.
 - After 3 actual prices for a process, estimates also show a calibrated price.
 - Similar past parts (same material, process and close weight) are shown beside the price.
 

@@ -2,14 +2,17 @@ const express = require('express');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const defaults = require('./src/default-rates.json');
 const { estimate, validateRates, InputError } = require('./src/costing');
-const { readDrawing } = require('./src/gemini');
+const { readDrawing, embedDrawing } = require('./src/gemini');
 const { openStore } = require('./src/db');
 const learning = require('./src/learning');
+const { readStep } = require('./src/step');
 
 const STATUSES = ['draft', 'sent', 'won', 'lost'];
 const BREAKS = [1, 10, 50, 100, 500];
+const MAX_STEP_BYTES = 8 * 1024 * 1024;
 
 // Trust the file's own bytes, not the name or the browser's label
 function sniff(bytes) {
@@ -18,24 +21,59 @@ function sniff(bytes) {
   if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg';
   if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return 'image/webp';
   if (head.startsWith('%PDF')) return 'application/pdf';
+  if (bytes.subarray(0, 64).toString('latin1').replace(/^[^A-Z]+/, '').startsWith('ISO-10303-21')) return 'model/step';
   return null;
 }
 
 const text = (value, max = 200) => String(value ?? '').trim().slice(0, max);
 
-function createApp({ password, apiKey, model, dataDir, read = readDrawing }) {
+function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed = embedDrawing }) {
+  // STEP files are large text, so the browser sends them compressed
+  const unpack = (bytes) => {
+    if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+    try {
+      return zlib.gunzipSync(bytes, { maxOutputLength: MAX_STEP_BYTES });
+    } catch {
+      throw new InputError('The file is damaged or larger than 8 MB');
+    }
+  };
   // Without a password anyone could spend the Gemini key
   if (!password) throw new Error('APP_PASSWORD is required (set it in .env)');
   const app = express();
   const store = openStore(dataDir);
   const ratesFile = path.join(dataDir, 'rates.json');
+  const modelFile = (fileHash) => `${store.filePath(fileHash)}.model.json`;
   const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-  const loadRates = () => (fs.existsSync(ratesFile) ? JSON.parse(fs.readFileSync(ratesFile, 'utf8')) : defaults);
+  // A rate card saved before a new section was added still gets that section
+  const loadRates = () => (fs.existsSync(ratesFile) ? { ...defaults, ...JSON.parse(fs.readFileSync(ratesFile, 'utf8')) } : defaults);
   const findJob = (id) => {
     const job = store.job(Number(id));
     if (!job) throw Object.assign(new Error('Quote not found'), { status: 404 });
     return job;
   };
+
+  // Look-alike search is a bonus: if it fails, the drawing is still read
+  async function vectorFor(fileHash, bytes, mimeType) {
+    const known = store.vector(fileHash);
+    if (known) return known;
+    try {
+      const vector = await embed({ data: bytes.toString('base64'), mimeType, apiKey });
+      if (vector) store.saveVector(fileHash, vector);
+      return vector;
+    } catch (error) {
+      console.error(error.message);
+      return null;
+    }
+  }
+
+  // Drawings checked before this feature existed are indexed a few at a time
+  async function indexOldDrawings(jobs) {
+    const missing = learning.reviewed(jobs).filter((j) => j.fileHash && !store.vector(j.fileHash)).slice(0, 3);
+    for (const job of missing) {
+      const reading = store.reading(job.fileHash);
+      if (reading) await vectorFor(job.fileHash, fs.readFileSync(store.filePath(job.fileHash)), reading.mime);
+    }
+  }
 
   // Merges a request into a job. The price is recalculated only when part values are sent,
   // so changing a status never alters a price already given to a customer.
@@ -87,11 +125,23 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing }) {
   app.post('/api/read', async (req, res, next) => {
     try {
       const { data, fileName, fresh } = req.body ?? {};
-      const bytes = Buffer.from(String(data ?? ''), 'base64');
+      const bytes = unpack(Buffer.from(String(data ?? ''), 'base64'));
       const mimeType = sniff(bytes);
-      if (!mimeType) throw new InputError('Upload a PNG, JPG, WEBP or PDF file');
+      if (!mimeType) throw new InputError('Upload a PNG, JPG, WEBP, PDF or STEP (.stp) file');
       const fileHash = crypto.createHash('sha256').update(bytes).digest('hex');
       store.saveFile(fileHash, bytes);
+
+      // A 3D model is measured, not guessed, so no AI is used
+      if (mimeType === 'model/step') {
+        const model = await readStep(bytes).catch((error) => { throw new InputError(error.message); });
+        fs.writeFileSync(modelFile(fileHash), JSON.stringify(model));
+        store.saveReading({ hash: fileHash, mime: mimeType, fileName: text(fileName), ai: null });
+        const checked = !fresh && store.verifiedJobFor(fileHash);
+        return res.json({
+          fileHash, source: 'model', model,
+          ...(checked && { fromNumber: checked.number, saved: { ...checked.part, partName: checked.partName } }),
+        });
+      }
 
       // Same drawing already checked by a person: reuse their values, no AI guesswork
       const known = !fresh && store.verifiedJobFor(fileHash);
@@ -105,13 +155,21 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing }) {
       }
 
       if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
-      const lessons = learning.lessons(store.jobs());
+      const jobs = store.jobs();
+      const lessons = learning.lessons(jobs);
+      await indexOldDrawings(jobs);
+      const matches = learning.lookAlikes(jobs, await vectorFor(fileHash, bytes, mimeType), store.vector, fileHash);
+      const examples = matches.map(learning.describe);
       const result = await read({
-        data: bytes.toString('base64'), mimeType, apiKey, model, lessons,
+        data: bytes.toString('base64'), mimeType, apiKey, model, lessons, examples,
         materialKeys: Object.keys(loadRates().materials),
       });
       store.saveReading({ hash: fileHash, mime: mimeType, fileName: text(fileName), ai: result.part, model: result.model });
-      res.json({ fileHash, source: 'ai', part: result.part, lessonsUsed: lessons.length });
+      store.logAnswer({ hash: fileHash, model: result.model, answer: result.part, context: { lessons, examples }, usage: result.usage });
+      res.json({
+        fileHash, source: 'ai', part: result.part, lessonsUsed: lessons.length,
+        lookAlikes: matches.map(({ job }) => ({ id: job.id, number: job.number, partName: job.partName })),
+      });
     } catch (error) {
       next(error);
     }
@@ -122,6 +180,12 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing }) {
     if (!reading) return res.status(404).json({ error: 'Drawing not found' });
     res.set({ 'content-type': reading.mime, 'x-content-type-options': 'nosniff' });
     res.send(fs.readFileSync(store.filePath(req.params.hash)));
+  });
+
+  app.get('/api/model/:hash', (req, res) => {
+    const reading = store.reading(req.params.hash);
+    if (reading?.mime !== 'model/step') return res.status(404).json({ error: '3D model not found' });
+    res.type('json').send(fs.readFileSync(modelFile(req.params.hash)));
   });
 
   app.post('/api/estimate', (req, res) => {

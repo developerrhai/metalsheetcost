@@ -6,7 +6,10 @@ const el = (tag, props = {}, ...children) => {
 };
 const money = (n) => '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const date = (iso) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-const PROCESS = { casting: 'Casting + machining', machining: 'Machined from block', sheet_metal: 'Sheet metal' };
+const PROCESS = { casting: 'Casting + machining', machining: 'Machined from block', sheet_metal: 'Sheet metal', assembly: 'Assembly' };
+const MAKE = Object.entries(PROCESS).filter(([key]) => key !== 'assembly');
+const isStep = (name) => /\.(stp|step)$/i.test(name ?? '');
+const materialName = (key) => (key === 'mixed' ? 'Several materials' : rates.materials[key]?.label ?? key);
 
 // [key, label, processes that use it (all if omitted)]
 const FIELDS = [
@@ -34,7 +37,7 @@ let rates;
 let current;
 let history = [];
 
-const blank = () => ({ jobId: null, saved: null, fileHash: null, ai: null, zoom: 0, url: null, dirty: false, priced: false });
+const blank = () => ({ assembly: null, viewer: null, check: [], jobId: null, saved: null, fileHash: null, ai: null, zoom: 0, url: null, dirty: false, priced: false });
 
 /* ---------- server ---------- */
 
@@ -113,13 +116,15 @@ function buildForm() {
     ...options.map(([value, textContent]) => el('option', { value, textContent })));
   $('fields').replaceChildren(
     fieldBox('material', 'Material', select('material', Object.entries(rates.materials).map(([k, m]) => [k, m.label]))),
-    fieldBox('process', 'Process', select('process', Object.entries(PROCESS))),
+    fieldBox('process', 'Process', select('process', MAKE)),
     ...FIELDS.map(([name, label, uses]) => fieldBox(name, label,
       el('input', { name, type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: name === 'quantity' ? 1 : '' }), uses)));
   showRelevant();
 }
 
-const partValues = () => Object.fromEntries(new FormData($('part')));
+const partValues = () => (current.assembly
+  ? structuredClone(current.assembly)
+  : Object.fromEntries(new FormData($('part'))));
 
 function showRelevant() {
   const chosen = $('part').elements.process.value;
@@ -135,7 +140,7 @@ function markFields() {
     const numeric = !['material', 'process'].includes(name);
     const had = current.ai && name !== 'quantity' && read !== undefined && read !== 'unknown';
     const changed = had && (numeric ? Math.abs((Number(values[name]) || 0) - (Number(read) || 0)) > 0.0001 : values[name] !== read);
-    const unsure = !changed && current.ai?.uncertainFields?.includes(name);
+    const unsure = !changed && (current.ai?.uncertainFields ?? current.check).includes(name);
     box.classList.toggle('edited', Boolean(changed));
     box.classList.toggle('check-me', Boolean(unsure));
     box.querySelector('small').textContent = changed
@@ -150,9 +155,12 @@ function setStep(step) {
 
 function newEstimate() {
   if (current?.url) URL.revokeObjectURL(current.url);
+  current?.viewer?.close();
   current = blank();
+  $('fields').hidden = false;
+  $('assembly').hidden = true;
   $('title').textContent = 'New estimate';
-  $('subtitle').textContent = 'Upload a drawing, check the values, get the price.';
+  $('subtitle').textContent = 'Upload a drawing or 3D model, check the values, get the price.';
   $('drop').hidden = false;
   $('manual').parentElement.hidden = false;
   $('work').hidden = true;
@@ -189,7 +197,14 @@ function showDrawing(blob) {
   $('reread').hidden = !blob;
 }
 
+function showModel(model) {
+  showDrawing(null);
+  current.viewer = createViewer($('canvas'), model.meshes);
+  for (const id of ['zoomIn', 'zoomOut', 'zoomFit']) $(id).hidden = !current.viewer;
+}
+
 function zoom(direction) {
+  if (current.viewer) return current.viewer.zoom(direction);
   const image = $('canvas').querySelector('img');
   if (!image) return;
   if (direction === 0) current.zoom = 0;
@@ -210,6 +225,12 @@ const toBase64 = (blob) => new Promise((resolve, reject) => {
 
 // Shrinks very large photos so they can be uploaded, and reports small ones
 async function prepare(file) {
+  if (isStep(file.name)) {
+    if (file.size > 8 * 1024 * 1024) throw new Error('STEP file is too large (8 MB maximum)');
+    const packed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+    if (packed.size > 4 * 1024 * 1024) throw new Error('This model is too detailed to upload. Export a smaller assembly.');
+    return { blob: file, upload: packed, step: true };
+  }
   if (file.type === 'application/pdf') {
     if (file.size > 4 * 1024 * 1024) throw new Error('PDF is too large (4 MB maximum)');
     return { blob: file };
@@ -234,13 +255,15 @@ function banner(message, warn) {
 }
 
 async function readFile(file, fresh = false) {
-  const { blob, small } = await prepare(file);
+  const { blob, small, step, upload = blob } = await prepare(file);
   if (!fresh) newEstimate();
   const job = current;
   job.file = blob;
   job.fileName = file.name || 'pasted-drawing.png';
   openWork();
-  showDrawing(blob);
+  showDrawing(step ? null : blob);
+  if (step) $('reread').hidden = true;
+  $('readingText').textContent = step ? 'Measuring the 3D model…' : 'Reading the drawing…';
   banner('');
   $('reading').hidden = false;
   const started = Date.now();
@@ -248,12 +271,15 @@ async function readFile(file, fresh = false) {
   // Stops values being typed, then overwritten, while the AI is working
   for (const id of ['part', 'save']) $(id).inert = true;
   try {
-    const result = await api('read', 'POST', { data: await toBase64(blob), fileName: job.fileName, fresh });
+    const result = await api('read', 'POST', { data: await toBase64(upload), fileName: job.fileName, fresh });
     if (job !== current) return;
     job.fileHash = result.fileHash;
-    fill(result, small);
+    if (step) fillModel(result); else fill(result, small);
   } catch (error) {
-    if (job === current) banner('The AI could not read this drawing. Press "Read again with AI", or type the values yourself.', true);
+    if (job === current) {
+      banner(step ? 'This 3D file could not be read. Check that it is a STEP file with solid parts, or type the values yourself.'
+        : 'The AI could not read this drawing. Press "Read again with AI", or type the values yourself.', true);
+    }
     throw error;
   } finally {
     clearInterval(timer);
@@ -288,10 +314,146 @@ function fill(result, small) {
     const used = result.lessonsUsed ? ` It used ${result.lessonsUsed} lesson(s) from your past corrections.` : '';
     banner(`Drawing read. Yellow fields need a check.${used}`);
   }
+  if (result.lookAlikes?.length) {
+    $('banner').append(' Compared with similar drawings you checked before: ',
+      ...result.lookAlikes.flatMap((m, i) => [i ? ', ' : '', el('a', { href: `#job/${m.id}`, target: '_blank', textContent: `${m.number} ${m.partName ?? ''}`.trim() })]),
+      '.');
+  }
   reprice();
 }
 
+/* ---------- 3D models: one part or an assembly ---------- */
+
+// Values measured from one solid, in the shape the price needs
+function componentFrom(item) {
+  const v = item.values;
+  return {
+    type: item.hardware ? 'buy' : 'make', price: '', material: '', process: v.process,
+    volumeCm3: v.volumeCm3, lengthMm: v.lengthMm, widthMm: v.widthMm, heightMm: v.heightMm,
+    holes: v.holes, machinedFaces: v.machinedFaces, bends: v.bends ?? 0, cutLengthMm: v.cutLengthMm ?? '',
+    // If someone switches a solid part to sheet metal, start from its outside size
+    thicknessMm: v.thicknessMm ?? v.heightMm, flatLengthMm: v.flatLengthMm ?? v.lengthMm, flatWidthMm: v.flatWidthMm ?? v.widthMm,
+  };
+}
+
+// Values that are estimates even on an exact model
+const doubtful = (values) => ['process', ...(values.process === 'sheet_metal'
+  ? (values.bends ? ['flatLengthMm', 'flatWidthMm'] : [])
+  : ['machinedFaces'])];
+
+function fillModel(result) {
+  const { model, saved } = result;
+  current.dirty = true;
+  showModel(model);
+  const fileName = current.fileName.replace(/\.[^.]+$/, '');
+  const single = model.parts.length === 1 && model.parts[0].qty === 1;
+  $('save').elements.partName.value = saved?.partName || fileName;
+
+  if (saved ? saved.process === 'assembly' : !single) {
+    const { partName, ...values } = saved ?? {};
+    current.assembly = saved ? values : {
+      process: 'assembly', material: 'mixed', quantity: 1, assemblyMinutes: '', weldLengthMm: '', finishAreaM2: '',
+      components: model.parts.map((p, i) => ({ name: p.name, qty: p.qty, model: i, ...componentFrom(p) })),
+    };
+    showAssembly();
+  } else {
+    const values = saved ?? componentFrom(model.parts[0]);
+    const form = $('part').elements;
+    form.material.value = Object.hasOwn(rates.materials, values.material) ? values.material : '';
+    form.process.value = values.process;
+    for (const [name] of FIELDS) if (name !== 'quantity') form[name].value = Number(values[name]) || '';
+    current.check = saved ? [] : doubtful(model.parts[0].values);
+    showRelevant();
+    markFields();
+    showModelNotes(model.parts[0].values);
+  }
+
+  if (saved) banner(`You already checked this model (quote ${result.fromNumber}). Your confirmed values are filled in.`);
+  else if (single) banner('Measured from your 3D model. Choose the material to see the price. Check the yellow fields.');
+  else {
+    const buy = current.assembly.components.filter((c) => c.type === 'buy').length;
+    banner(`Assembly found: ${model.parts.length} different parts. Choose the material${buy ? `, and enter a price for ${buy} bought-out item(s)` : ''}.`);
+  }
+  reprice();
+}
+
+function showModelNotes(v) {
+  $('notesTitle').textContent = 'What was measured from the model';
+  $('notes').replaceChildren(
+    el('p', { textContent: `Outside size ${v.lengthMm} x ${v.widthMm} x ${v.heightMm} mm. Volume ${v.volumeCm3} cm³. Surface ${v.surfaceAreaM2} m² (use it for painting or plating).` }),
+    el('p', { textContent: v.holeDiametersMm.length ? `Hole diameters (mm): ${v.holeDiametersMm.join(', ')}` : 'No round through holes found.' }),
+    el('p', { textContent: v.bends ? 'The flat size of a bent part is an estimate. Confirm it with your unfold.' : '' }));
+  $('aiNotes').hidden = false;
+}
+
+function showAssembly() {
+  const data = current.assembly;
+  const input = (label, value, extra = {}) => el('label', {}, label,
+    el('input', { type: 'number', min: 0, step: 'any', value: value ?? '', ...extra }));
+  const bind = (node, key, index) => {
+    const control = node.querySelector('input, select');
+    control.dataset.key = key;
+    if (index !== undefined) control.dataset.index = index;
+    return node;
+  };
+  const choose = (label, options, value) => {
+    const select = el('select', {}, ...options.map(([v, textContent]) => el('option', { value: v, textContent })));
+    select.value = value;
+    return el('label', {}, label, select);
+  };
+  const materials = [['', 'Choose…'], ...Object.entries(rates.materials).map(([k, m]) => [k, m.label])];
+
+  const rows = data.components.map((c, i) => {
+    const fields = FIELDS.filter(([name, , uses]) => name !== 'quantity' && (!uses || uses.includes(c.process)));
+    const row = el('div', { className: 'component' },
+      el('div', { className: 'component-head' },
+        bind(el('label', {}, 'Part', el('input', { value: c.name, maxLength: 80 })), 'name', i),
+        bind(input('Qty', c.qty, { min: 1, step: 1 }), 'qty', i),
+        bind(choose('Source', [['make', 'We make it'], ['buy', 'We buy it']], c.type), 'type', i)),
+      c.type === 'buy'
+        ? el('div', { className: 'grid' }, bind(input('Buying price each (₹)', c.price), 'price', i))
+        : el('div', {},
+          el('div', { className: 'grid' }, bind(choose('Material', materials, c.material), 'material', i), bind(choose('Process', MAKE, c.process), 'process', i)),
+          el('details', {}, el('summary', { textContent: 'Measured values' }),
+            el('div', { className: 'grid' }, ...fields.map(([name, label]) => bind(input(label, c[name]), name, i))))));
+    for (const type of ['pointerenter', 'focusin']) row.addEventListener(type, () => current.viewer?.highlight(c.model ?? -1));
+    row.addEventListener('pointerleave', () => current.viewer?.highlight(-1));
+    return row;
+  });
+
+  $('assembly').replaceChildren(
+    el('div', { className: 'grid' },
+      bind(input('Number of assemblies', data.quantity, { min: 1, step: 1 }), 'quantity'),
+      bind(choose('Material for all made parts', materials, ''), 'allMaterial')),
+    el('h4', { textContent: 'Parts list' }),
+    ...rows,
+    el('h4', { textContent: 'Putting it together' }),
+    el('div', { className: 'grid' },
+      bind(input('Fitting time (minutes)', data.assemblyMinutes, { placeholder: 'Automatic' }), 'assemblyMinutes'),
+      bind(input('Weld length (mm)', data.weldLengthMm), 'weldLengthMm'),
+      bind(input('Paint or plating area (m²)', data.finishAreaM2), 'finishAreaM2')));
+  $('fields').hidden = true;
+  $('assembly').hidden = false;
+  $('aiNotes').hidden = true;
+}
+
+function editAssembly({ dataset, value }) {
+  const { key, index } = dataset;
+  if (!key) return;
+  const data = current.assembly;
+  if (key === 'allMaterial') {
+    if (value) for (const c of data.components) c.material = value;
+    for (const select of $('assembly').querySelectorAll('select[data-key="material"]')) if (value) select.value = value;
+  } else if (index === undefined) data[key] = value;
+  else {
+    data.components[index][key] = value;
+    // These change which boxes the row shows
+    if (key === 'type' || key === 'process') showAssembly();
+  }
+}
+
 function showNotes(part) {
+  $('notesTitle').textContent = 'What the AI read and assumed';
   const list = (title, items) => (items?.length
     ? [el('h4', { textContent: title }), el('ul', {}, ...items.map((textContent) => el('li', { textContent })))]
     : []);
@@ -357,7 +519,10 @@ function showPrice({ quote, breaks, similar, calibration }) {
     const button = el('button', { type: 'button', className: b.quantity === quote.quantity ? 'on' : '' },
       el('span', { textContent: `${b.quantity} pc` }), el('strong', { textContent: money(b.perPiece) }));
     button.addEventListener('click', () => {
-      $('part').elements.quantity.value = b.quantity;
+      if (current.assembly) {
+        current.assembly.quantity = b.quantity;
+        $('assembly').querySelector('[data-key="quantity"]').value = b.quantity;
+      } else $('part').elements.quantity.value = b.quantity;
       changed();
     });
     return button;
@@ -420,7 +585,12 @@ async function openJob(id) {
   Object.assign(job, { jobId: saved.id, saved, fileHash: saved.fileHash, ai: saved.ai });
   openWork();
   const form = $('part').elements;
-  for (const [name, value] of Object.entries(saved.part)) if (form[name]) form[name].value = value;
+  if (saved.part.process === 'assembly') {
+    job.assembly = structuredClone(saved.part);
+    showAssembly();
+  } else {
+    for (const [name, value] of Object.entries(saved.part)) if (form[name]) form[name].value = value;
+  }
   const save = $('save').elements;
   for (const name of ['partName', 'customer', 'status', 'note', 'actualPrice']) save[name].value = saved[name] ?? '';
   save.verified.checked = saved.verified;
@@ -432,11 +602,12 @@ async function openJob(id) {
   reprice();
   if (saved.fileHash) {
     const blob = await (await request(`files/${saved.fileHash}`)).blob();
-    if (job === current) {
-      job.file = blob;
-      job.fileName = 'drawing';
-      showDrawing(blob);
-    }
+    if (job !== current) return;
+    job.file = blob;
+    job.fileName = 'drawing';
+    if (blob.type !== 'model/step') return showDrawing(blob);
+    const model = await api(`model/${saved.fileHash}`);
+    if (job === current) showModel(model);
   }
 }
 
@@ -452,7 +623,9 @@ function printQuote() {
     el('p', { textContent: `To: ${job.customer || '________________'}` }),
     el('table', {},
       row(['Description', 'Quantity', 'Rate per piece', 'Amount'], 'th'),
-      row([`${job.partName || 'Machine part'} (${rates.materials[job.part.material]?.label ?? job.part.material}, ${PROCESS[job.part.process]})`, q.quantity, money(q.perPiece), money(q.total)]),
+      row([job.part.process === 'assembly'
+        ? `${job.partName || 'Assembly'} (assembly of: ${job.part.components.map((c) => `${c.name} x ${c.qty}`).join(', ')})`
+        : `${job.partName || 'Machine part'} (${materialName(job.part.material)}, ${PROCESS[job.part.process]})`, q.quantity, money(q.perPiece), money(q.total)]),
       row([`GST ${q.gstPct}%`, '', '', money(q.gst)]),
       row(['Total', '', '', money(q.totalWithGst)], 'th')),
     el('p', { textContent: 'This quotation is valid for 15 days. Final price may change after technical review.' }));
@@ -473,7 +646,7 @@ function renderHistory() {
     && `${j.partName} ${j.customer} ${j.number}`.toLowerCase().includes(term));
   $('history').replaceChildren(...(rows.length ? rows.map((j) => el('a', { className: 'row', href: `#job/${j.id}` },
     el('span', {}, el('strong', { textContent: j.partName || 'Unnamed part' }), el('small', { textContent: `${j.number}, ${date(j.createdAt)}${j.customer ? ', ' + j.customer : ''}` })),
-    el('span', {}, rates.materials[j.material]?.label ?? j.material, el('small', { textContent: `${PROCESS[j.process]}, ${j.quantity} pc` })),
+    el('span', {}, materialName(j.material), el('small', { textContent: `${PROCESS[j.process]}, ${j.quantity} pc` })),
     el('span', { className: `badge ${j.status}`, textContent: j.status }),
     el('span', { className: 'amount' }, money(j.total), el('small', { textContent: `${money(j.perPiece)} each` }))))
     : [el('div', { className: 'card empty', textContent: history.length ? 'No quotes match your search.' : 'No saved quotes yet. Create your first estimate.' })]));
@@ -488,7 +661,7 @@ async function showInsights() {
     el('div', { className: 'tiles' },
       tile('AI reading accuracy', data.accuracy === null ? '–' : `${data.accuracy}%`, data.accuracy === null ? 'Save a checked quote to start' : trend),
       tile('Checked quotes', data.checked, `of ${data.total} saved`),
-      tile('Lessons in use', data.lessons, 'Sent to the AI with each new drawing'),
+      tile('Lessons in use', data.lessons, 'Sent with each new drawing, plus similar checked drawings'),
       tile('Won value', money(data.wonValue), data.winRate === null ? 'Mark quotes won or lost' : `Win rate ${data.winRate}%`)),
     el('div', { className: 'two' },
       el('div', { className: 'card' }, el('h3', { textContent: 'Values you correct most' }),
@@ -506,18 +679,21 @@ const RATE_LABELS = {
   hourRate: 'Machine rate (₹/hour)', setupMinutes: 'Setup time (minutes)', minutesPerHole: 'Minutes per hole', minutesPerFace: 'Minutes per face', removalCm3PerMinute: 'Metal removal (cm³/minute)', stockAllowancePct: 'Extra block size (%)',
   extraWeightPct: 'Extra metal poured (%)', patternCost: 'Pattern or die cost (₹)',
   scrapPct: 'Scrap (%)', cutPerMetrePerMm: 'Cutting (₹/metre per mm thick)', perPierce: 'Per pierce (₹)', perBend: 'Per bend (₹)', weldPerMetre: 'Welding (₹/metre)', finishPerM2: 'Finishing (₹/m²)', setupCost: 'Setup cost (₹)',
+  minutesPerPart: 'Fitting time per piece (minutes)',
   overheadPct: 'Overhead (%)', profitPct: 'Profit (%)', gstPct: 'GST (%)',
 };
 
 function showRates() {
+  const label = (key, path) => (path[0] === 'assembly' && key === 'hourRate' ? 'Fitter rate (₹/hour)' : RATE_LABELS[key] ?? key);
   const group = (title, object, path) => el('div', { className: 'card' }, el('h3', { textContent: title }),
     el('div', { className: 'grid' }, ...Object.entries(object).filter(([, v]) => typeof v === 'number').map(([key, value]) =>
-      el('label', {}, RATE_LABELS[key] ?? key, el('input', { name: [...path, key].join('.'), type: 'number', min: 0, step: 'any', required: true, value })))));
+      el('label', {}, label(key, path), el('input', { name: [...path, key].join('.'), type: 'number', min: 0, step: 'any', required: true, value })))));
   $('rates').replaceChildren(
     group('Margins and tax', rates, []),
     group('Machining', rates.machining, ['machining']),
     group('Casting', rates.casting, ['casting']),
     group('Sheet metal', rates.sheet, ['sheet']),
+    group('Assembly', rates.assembly, ['assembly']),
     ...Object.entries(rates.materials).map(([key, m]) => group(m.label, m, ['materials', key])));
 }
 
@@ -560,7 +736,10 @@ $('zoomIn').addEventListener('click', () => zoom(1));
 $('zoomOut').addEventListener('click', () => zoom(-1));
 $('zoomFit').addEventListener('click', () => zoom(0));
 
-$('part').addEventListener('input', changed);
+$('part').addEventListener('input', (event) => {
+  if (current.assembly) editAssembly(event.target);
+  changed();
+});
 $('part').addEventListener('submit', (event) => event.preventDefault());
 $('save').addEventListener('input', () => { if (current.jobId) $('print').disabled = true; });
 $('save').addEventListener('submit', guard(async () => {
