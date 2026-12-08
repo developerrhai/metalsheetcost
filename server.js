@@ -5,18 +5,72 @@ const crypto = require('node:crypto');
 const defaults = require('./src/default-rates.json');
 const { estimate, validateRates, InputError } = require('./src/costing');
 const { readDrawing } = require('./src/gemini');
+const { openStore } = require('./src/db');
+const learning = require('./src/learning');
 
-const TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+const STATUSES = ['draft', 'sent', 'won', 'lost'];
+const BREAKS = [1, 10, 50, 100, 500];
 
-function createApp({ password, apiKey, model, ratesFile, read = readDrawing }) {
+// Trust the file's own bytes, not the name or the browser's label
+function sniff(bytes) {
+  const head = bytes.subarray(0, 12).toString('latin1');
+  if (head.startsWith('\x89PNG')) return 'image/png';
+  if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return 'image/webp';
+  if (head.startsWith('%PDF')) return 'application/pdf';
+  return null;
+}
+
+const text = (value, max = 200) => String(value ?? '').trim().slice(0, max);
+
+function createApp({ password, apiKey, model, dataDir, read = readDrawing }) {
   // Without a password anyone could spend the Gemini key
   if (!password) throw new Error('APP_PASSWORD is required (set it in .env)');
   const app = express();
+  const store = openStore(dataDir);
+  const ratesFile = path.join(dataDir, 'rates.json');
   const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
   const loadRates = () => (fs.existsSync(ratesFile) ? JSON.parse(fs.readFileSync(ratesFile, 'utf8')) : defaults);
+  const findJob = (id) => {
+    const job = store.job(Number(id));
+    if (!job) throw Object.assign(new Error('Quote not found'), { status: 404 });
+    return job;
+  };
+
+  // Merges a request into a job. The price is recalculated only when part values are sent,
+  // so changing a status never alters a price already given to a customer.
+  function jobFrom(body, existing = { status: 'draft', verified: false }) {
+    const job = { ...existing };
+    if ('partName' in body) job.partName = text(body.partName);
+    if ('customer' in body) job.customer = text(body.customer);
+    if ('note' in body) job.note = text(body.note, 500);
+    if ('verified' in body) job.verified = body.verified === true;
+    if ('status' in body) {
+      if (!STATUSES.includes(body.status)) throw new InputError('Unknown status');
+      job.status = body.status;
+    }
+    if ('actualPrice' in body) {
+      const price = body.actualPrice === '' || body.actualPrice === null ? null : Number(body.actualPrice);
+      if (price !== null && !(price >= 0 && Number.isFinite(price))) throw new InputError('Actual price must be a number');
+      job.actualPrice = price || null;
+    }
+    if ('fileHash' in body && body.fileHash) {
+      const reading = store.reading(String(body.fileHash));
+      if (!reading) throw new InputError('Upload the drawing again');
+      job.fileHash = String(body.fileHash);
+      job.ai = reading.ai;
+    }
+    if (body.part) {
+      job.quote = estimate(body.part, loadRates());
+      job.part = body.part;
+    }
+    if (!job.part) throw new InputError('Part values are missing');
+    return job;
+  }
 
   app.use(express.static(path.join(__dirname, 'public')));
   app.use('/api', (req, res, next) => {
+    res.set('cache-control', 'no-store');
     if (crypto.timingSafeEqual(hash(req.get('x-app-password') ?? ''), hash(password))) return next();
     res.status(401).json({ error: 'Wrong password' });
   });
@@ -26,29 +80,93 @@ function createApp({ password, apiKey, model, ratesFile, read = readDrawing }) {
 
   app.put('/api/rates', (req, res) => {
     const rates = validateRates(req.body, defaults);
-    fs.mkdirSync(path.dirname(ratesFile), { recursive: true });
     fs.writeFileSync(ratesFile, JSON.stringify(rates, null, 2));
     res.json(rates);
   });
 
   app.post('/api/read', async (req, res, next) => {
     try {
-      const { data, mimeType } = req.body ?? {};
-      if (!data || !TYPES.includes(mimeType)) throw new InputError('Upload a PNG, JPG, WEBP or PDF file');
+      const { data, fileName, fresh } = req.body ?? {};
+      const bytes = Buffer.from(String(data ?? ''), 'base64');
+      const mimeType = sniff(bytes);
+      if (!mimeType) throw new InputError('Upload a PNG, JPG, WEBP or PDF file');
+      const fileHash = crypto.createHash('sha256').update(bytes).digest('hex');
+      store.saveFile(fileHash, bytes);
+
+      // Same drawing already checked by a person: reuse their values, no AI guesswork
+      const known = !fresh && store.verifiedJobFor(fileHash);
+      if (known) {
+        if (!store.reading(fileHash)) store.saveReading({ hash: fileHash, mime: mimeType, fileName: text(fileName), ai: known.ai });
+        const { quantity, ...values } = known.part;
+        return res.json({
+          fileHash, source: 'memory', fromNumber: known.number,
+          part: { ...known.ai, ...values, partName: known.partName, uncertainFields: [] },
+        });
+      }
+
       if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
-      res.json(await read({ data, mimeType, apiKey, model, materialKeys: Object.keys(loadRates().materials) }));
+      const lessons = learning.lessons(store.jobs());
+      const result = await read({
+        data: bytes.toString('base64'), mimeType, apiKey, model, lessons,
+        materialKeys: Object.keys(loadRates().materials),
+      });
+      store.saveReading({ hash: fileHash, mime: mimeType, fileName: text(fileName), ai: result.part, model: result.model });
+      res.json({ fileHash, source: 'ai', part: result.part, lessonsUsed: lessons.length });
     } catch (error) {
       next(error);
     }
   });
 
-  app.post('/api/estimate', (req, res) => res.json(estimate(req.body ?? {}, loadRates())));
+  app.get('/api/files/:hash', (req, res) => {
+    const reading = store.reading(req.params.hash);
+    if (!reading) return res.status(404).json({ error: 'Drawing not found' });
+    res.set({ 'content-type': reading.mime, 'x-content-type-options': 'nosniff' });
+    res.send(fs.readFileSync(store.filePath(req.params.hash)));
+  });
+
+  app.post('/api/estimate', (req, res) => {
+    const { part = {}, excludeId } = req.body ?? {};
+    const rates = loadRates();
+    const quote = estimate(part, rates);
+    const jobs = store.jobs();
+    const breaks = [...new Set([...BREAKS, quote.quantity])].sort((a, b) => a - b).map((quantity) => {
+      const { perPiece, total } = estimate({ ...part, quantity }, rates);
+      return { quantity, perPiece, total };
+    });
+    res.json({
+      quote,
+      breaks,
+      similar: learning.similar(jobs, part, quote.weightKg, excludeId),
+      calibration: learning.calibration(jobs.filter((j) => j.id !== excludeId), part),
+    });
+  });
+
+  app.get('/api/jobs', (req, res) => res.json(store.jobs().map(({ ai, part, quote, ...job }) => ({
+    ...job, material: part.material, process: part.process, quantity: quote.quantity, perPiece: quote.perPiece, total: quote.total,
+  }))));
+
+  app.get('/api/jobs/:id', (req, res) => res.json(findJob(req.params.id)));
+
+  app.post('/api/jobs', (req, res) => res.status(201).json(store.insertJob(jobFrom(req.body ?? {}))));
+
+  app.put('/api/jobs/:id', (req, res) => {
+    const existing = findJob(req.params.id);
+    res.json(store.updateJob(existing.id, jobFrom(req.body ?? {}, existing)));
+  });
+
+  app.delete('/api/jobs/:id', (req, res) => {
+    store.deleteJob(findJob(req.params.id).id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/insights', (req, res) => res.json(learning.insights(store.jobs())));
 
   app.use((error, req, res, next) => {
     const status = error instanceof InputError ? 400 : error.status ?? 502;
     if (status >= 500) console.error(error.message);
     res.status(status).json({ error: status === 413 ? 'File is too large (4 MB maximum)' : error.message });
   });
+  app.locals.store = store;
   return app;
 }
 
@@ -59,7 +177,7 @@ if (require.main === module) {
     password: process.env.APP_PASSWORD,
     apiKey: process.env.GEMINI_API_KEY,
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash,gemini-3.8-flash',
-    ratesFile: path.join(__dirname, 'data', 'rates.json'),
+    dataDir: path.join(__dirname, 'data'),
   }).listen(port, host, () => console.log(`RHAITech cost estimator on http://${host}:${port}`));
 }
 

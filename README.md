@@ -25,3 +25,14 @@ Rates saved from the screen go to `data/rates.json` (also not committed).
 - Frontend: Vercel serves `public/` and forwards `/api/*` to the backend (`vercel.json`). Push to `main`.
 - Backend: run `deploy_to_ec2.ps1` (kept only on the developer's computer). It uploads the code and `.env`
   and restarts PM2. `nginx-metalcost.location` is the nginx block for the API.
+
+## How it learns
+
+No model is trained. The app uses your own records:
+
+- A drawing you already checked is filled with your confirmed values, without calling the AI.
+- Corrections and notes from checked quotes are sent to Gemini with each new drawing.
+- After 3 actual prices for a process, estimates also show a calibrated price.
+- Similar past parts (same material, process and close weight) are shown beside the price.
+
+Records live in `data/` on the server (`app.db` and `drawings/`). Back that folder up.

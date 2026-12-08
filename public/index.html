@@ -4,47 +4,125 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RHAITech Cost Estimator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232a62d6'/><text x='16' y='22' font-size='17' font-family='Arial' font-weight='bold' text-anchor='middle' fill='white'>R</text></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header><strong>RHAITech</strong><span>Metal Cost Estimator</span></header>
-  <main>
-    <form id="login" class="card">
-      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
-      <button>Open</button>
-    </form>
-
-    <div id="app" hidden>
-      <section class="card">
-        <h2>1. Upload drawing</h2>
-        <input id="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
-        <img id="preview" alt="Uploaded drawing" hidden>
-        <button id="read" type="button">Read drawing with AI</button>
-      </section>
-
-      <section class="card">
-        <h2>2. Check the values</h2>
-        <p class="hint">The AI can misread a drawing. Correct anything wrong before pricing.</p>
-        <div id="notes"></div>
-        <form id="part"><div id="fields" class="grid"></div><button>Calculate cost</button></form>
-      </section>
-
-      <section class="card" id="result" hidden>
-        <h2>3. RHAITech estimate</h2>
-        <table id="quote"></table>
-        <p class="hint">Estimate only. Final price may change after technical review.</p>
-        <button type="button" id="print">Print / save as PDF</button>
-      </section>
-
-      <details class="card">
-        <summary>Rate card (Rs)</summary>
-        <p class="hint">Starting values are rough. Replace them with your own rates.</p>
-        <form id="ratesForm"><div id="rates"></div><button>Save rates</button></form>
-      </details>
+  <form id="login" class="login">
+    <div class="login-card">
+      <div class="logo">R</div>
+      <h1>RHAITech</h1>
+      <p>Metal Cost Estimator</p>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary">Sign in</button>
     </div>
+  </form>
 
-    <p id="message" role="status"></p>
-  </main>
+  <div id="app" hidden>
+    <aside>
+      <div class="brand"><div class="logo small">R</div><div><strong>RHAITech</strong><span>Cost Estimator</span></div></div>
+      <nav>
+        <a href="#new" data-view="new">＋ <span>New estimate</span></a>
+        <a href="#history" data-view="history">☰ <span>History</span></a>
+        <a href="#insights" data-view="insights">◔ <span>Learning</span></a>
+        <a href="#rates" data-view="rates">₹ <span>Rate card</span></a>
+      </nav>
+      <button id="logout" class="btn ghost">Sign out</button>
+    </aside>
+
+    <main>
+      <section id="view-new">
+        <div class="page-head">
+          <div><h2 id="title">New estimate</h2><p id="subtitle">Upload a drawing, check the values, get the price.</p></div>
+          <ol class="steps"><li id="step1">Upload</li><li id="step2">Check</li><li id="step3">Save</li></ol>
+        </div>
+
+        <label id="drop" class="drop">
+          <input id="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+          <div class="drop-icon">⇪</div>
+          <strong>Drop a drawing here, or click to choose</strong>
+          <span>PNG, JPG, WEBP or PDF. You can also paste a screenshot with Ctrl+V.</span>
+        </label>
+        <p class="center"><button type="button" id="manual" class="btn link">No drawing? Enter values yourself</button></p>
+
+        <div id="work" class="work" hidden>
+          <div class="viewer card">
+            <div class="viewer-bar">
+              <button type="button" class="btn ghost" id="zoomOut" aria-label="Zoom out">−</button>
+              <button type="button" class="btn ghost" id="zoomFit">Fit</button>
+              <button type="button" class="btn ghost" id="zoomIn" aria-label="Zoom in">＋</button>
+              <button type="button" class="btn ghost push" id="reread">Read again with AI</button>
+              <button type="button" class="btn ghost" id="change">New drawing</button>
+            </div>
+            <div class="canvas" id="canvas"></div>
+            <div id="reading" class="reading" hidden><div class="spinner"></div><strong>Reading the drawing…</strong><span id="elapsed"></span></div>
+          </div>
+
+          <div class="panel">
+            <div id="banner" class="banner" hidden></div>
+
+            <form id="part" class="card">
+              <h3>Check the values</h3>
+              <div id="fields" class="grid"></div>
+              <details id="aiNotes" hidden><summary>What the AI read and assumed</summary><div id="notes"></div></details>
+            </form>
+
+            <div class="card price">
+              <span class="label">Price per piece, before GST</span>
+              <div id="perPiece" class="hero">–</div>
+              <div id="totals" class="muted"></div>
+              <div id="calibration" class="tip" hidden></div>
+              <div id="breakdown"></div>
+              <div id="breaksBox" hidden><h4>Price by quantity</h4><div id="breaks" class="breaks"></div></div>
+              <div id="similarBox" hidden><h4>Similar past parts</h4><div id="similar"></div></div>
+            </div>
+
+            <form id="save" class="card">
+              <h3>Save this quote</h3>
+              <div class="grid">
+                <label>Part name<input name="partName"></label>
+                <label>Customer<input name="customer"></label>
+                <label>Status<select name="status">
+                  <option value="draft">Draft</option><option value="sent">Sent</option>
+                  <option value="won">Won</option><option value="lost">Lost</option>
+                </select></label>
+                <label>Actual price per piece (₹)<input name="actualPrice" type="number" min="0" step="any" placeholder="Vendor or final price"></label>
+              </div>
+              <label>Note for the AI (optional)<textarea name="note" rows="2" placeholder="Example: we always cast this kind of bracket"></textarea></label>
+              <label class="check"><input type="checkbox" name="verified"> I checked the values against the drawing, so the app can learn from them</label>
+              <div class="actions">
+                <button class="btn primary">Save quote</button>
+                <button type="button" class="btn" id="print" disabled>Print customer quote</button>
+                <button type="button" class="btn danger push" id="remove" hidden>Delete</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-history" hidden>
+        <div class="page-head"><div><h2>History</h2><p>Every saved quote. Open one to update its status or actual price.</p></div></div>
+        <div class="toolbar">
+          <input id="search" type="search" placeholder="Search part, customer or quote number">
+          <select id="statusFilter"><option value="">All statuses</option><option value="draft">Draft</option><option value="sent">Sent</option><option value="won">Won</option><option value="lost">Lost</option></select>
+        </div>
+        <div id="history" class="list"></div>
+      </section>
+
+      <section id="view-insights" hidden>
+        <div class="page-head"><div><h2>Learning</h2><p>How the app is improving from your checked quotes and actual prices.</p></div></div>
+        <div id="insights"></div>
+      </section>
+
+      <section id="view-rates" hidden>
+        <div class="page-head"><div><h2>Rate card</h2><p>All prices come from these numbers. The starting values are rough, so enter your own.</p></div></div>
+        <form id="ratesForm"><div id="rates"></div><div class="savebar"><button class="btn primary">Save rates</button></div></form>
+      </section>
+    </main>
+  </div>
+
+  <div id="printQuote"></div>
+  <div id="toast" role="status" hidden></div>
   <script src="app.js"></script>
 </body>
 </html>

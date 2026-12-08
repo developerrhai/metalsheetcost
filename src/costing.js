@@ -91,7 +91,7 @@ function estimate(part, rates) {
   const perPiece = round(lines.reduce((sum, line) => sum + line.amount, 0));
   const total = round(perPiece * quantity);
   const gst = round((total * rates.gstPct) / 100);
-  return { lines, weightKg: round(weightKg), quantity, perPiece, total, gst, totalWithGst: round(total + gst) };
+  return { lines, gstPct: rates.gstPct, weightKg: round(weightKg), quantity, perPiece, total, gst, totalWithGst: round(total + gst) };
 }
 
 // A saved rate card must have the same shape as the default one, with sensible numbers.
