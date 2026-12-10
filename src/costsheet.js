@@ -5,6 +5,7 @@ const { InputError, estimate } = require('./costing');
 
 const DEFAULT_NORMS = {
   rmRate: 85, // ₹ per kg of raw material
+  tubeRmRate: 0, // ₹ per kg of tube; 0 means the same as above
   scrapRate: 30, // ₹ per kg of scrap sold back
   sheetLengthMm: 2500,
   sheetWidthMm: 1250,
@@ -91,7 +92,8 @@ function calcPart(raw, norms) {
     if (!perSheet) throw new InputError(`${name}: the part is bigger than a ${sheetL} × ${sheetW} sheet. Enter a bigger sheet size for this part`);
     const inputKg = sheetKg / perSheet;
     const scrapKg = Math.max(0, inputKg - finishKg);
-    rmPerPc = inputKg * norms.rmRate - scrapKg * norms.scrapRate;
+    // Some parts are bought at their own material rate
+    rmPerPc = inputKg * (f('rmRate') || norms.rmRate) - scrapKg * norms.scrapRate;
     areaM2 = (2 * l * w) / 1e6;
     laserMin = raw.laserMin !== undefined && raw.laserMin !== '' && raw.laserMin !== null
       ? f('laserMin')
@@ -109,7 +111,7 @@ function calcPart(raw, norms) {
     const perTube = f('nestCount') || Math.floor(norms.tubeLengthMm / l);
     const usedKg = perTube * kg6 / (norms.tubeLengthMm / l);
     const scrapKg = Math.max(0, kg6 - usedKg);
-    rmPerPc = (kg6 * norms.rmRate - scrapKg * norms.scrapRate) / perTube;
+    rmPerPc = (kg6 * (norms.tubeRmRate || norms.rmRate) - scrapKg * norms.scrapRate) / perTube;
     areaM2 = (l * perimeter) / 1e6;
     Object.assign(detail, { tubeKg: kg6, finishKg: kg6 / (norms.tubeLengthMm / l), inputKg: kg6 / perTube, scrapKg, perSheet: perTube });
   } else if (type === 'bought') {
@@ -205,15 +207,25 @@ async function parseWorkbook(buffer) {
   const norms = {};
   const rm = numberOr(at(main, `K${header - 1}`));
   const scrap = numberOr(at(main, `L${header - 1}`));
-  if (rm) norms.rmRate = rm;
+  // The summary sheet's rate prices the tube; each part sheet has its own rate for sheet metal
+  if (rm) norms.tubeRmRate = rm;
+  const sheetRate = (address) => numberOr(at(book.worksheets.slice(1).find((s) => numberOr(at(s, address)) > 0) ?? main, address));
+  if (book.worksheets.length > 1) {
+    norms.rmRate = sheetRate('V4') || rm || undefined;
+    norms.laserPerMin = sheetRate('AH4') || undefined;
+  } else if (rm) norms.rmRate = rm;
   if (scrap) norms.scrapRate = scrap;
   const rate = (column) => numberOr(at(main, `${column}${header - 1}`));
 
-  const partSheet = (name) => book.worksheets.slice(1).find((s) => {
-    const a = lower(s.name);
+  // An exact name first, so "glide cover" is not taken for "glide"
+  const partSheet = (name) => {
     const b = lower(name);
-    return a === b || (a.length > 2 && b.includes(a)) || (b.length > 2 && a.includes(b));
-  });
+    const sheets = book.worksheets.slice(1);
+    return sheets.find((s) => lower(s.name) === b) ?? sheets.find((s) => {
+      const a = lower(s.name);
+      return (a.length > 2 && b.includes(a)) || (b.length > 2 && a.includes(b));
+    });
+  };
 
   const parts = [];
   for (let n = header + 1; n < header + 40; n += 1) {
@@ -224,6 +236,9 @@ async function parseWorkbook(buffer) {
     const qty = numberOr(at(main, `O${n}`), 1) || 1;
     const cost = (col) => numberOr(at(main, `${col}${n}`));
     const part = { name: String(name).trim(), qty };
+    // Some files multiply the coating area by the quantity in the formula, some do not
+    const areaFormula = main.getCell(`AC${n}`).formula ?? '';
+    const areaCount = /\*\s*O\d/i.test(areaFormula) ? qty : 1;
     const counts = {
       cuts: cost('Q') / (rate('Q') || DEFAULT_NORMS.perCut), degreeCuts: cost('R') / (rate('R') || DEFAULT_NORMS.perDegreeCut),
       flowDrills: cost('S') / (rate('S') || DEFAULT_NORMS.perFlowDrill), taps: cost('T') / (rate('T') || DEFAULT_NORMS.perTap),
@@ -234,18 +249,19 @@ async function parseWorkbook(buffer) {
     if (cost('X')) part.forming = cost('X');
     const sheet = partSheet(part.name);
     if (numberOr(at(main, `D${n}`)) > 0 && numberOr(at(main, `F${n}`)) > 0) {
-      Object.assign(part, { type: 'tube', tubeKgPerLength: cost('F'), lengthMm: cost('E'), nestCount: cost('H') || undefined, tubePerimeterMm: Math.round((cost('AC') * 1e6) / (cost('E') || 1)) });
+      Object.assign(part, { type: 'tube', tubeKgPerLength: cost('F'), lengthMm: cost('E'), nestCount: cost('H') || undefined, tubePerimeterMm: Math.round((cost('AC') * 1e6) / (cost('E') || 1) / areaCount) });
       norms.tubeLengthMm = cost('D');
     } else if (sheet && numberOr(at(sheet, 'K8')) > 0) {
       Object.assign(part, {
         type: 'sheet', thicknessMm: numberOr(at(sheet, 'K8')), lengthMm: numberOr(at(sheet, 'L8')), widthMm: numberOr(at(sheet, 'M8')),
+        rmRate: numberOr(at(sheet, 'V4')) && numberOr(at(sheet, 'V4')) !== norms.rmRate ? Math.round(numberOr(at(sheet, 'V4')) * 100) / 100 : undefined,
         nestCount: numberOr(at(sheet, 'W8')) || undefined, laserMin: Math.round(((cost('V') || 0) / (rate('V') || norms.laserPerMin || DEFAULT_NORMS.laserPerMin)) * 100) / 100,
       });
       if (!rate('V') && cost('V')) part.laserMin = Math.round((cost('V') / DEFAULT_NORMS.laserPerMin) * 100) / 100;
     } else if (cost('N') && !cost('Z')) {
       Object.assign(part, { type: 'bought', price: cost('N') });
     } else {
-      Object.assign(part, { type: 'manual', price: cost('N'), areaM2: cost('AC') / qty });
+      Object.assign(part, { type: 'manual', price: cost('N'), areaM2: cost('AC') / areaCount });
       part.otherProcess = cost('Z');
       for (const k of ['cuts', 'degreeCuts', 'flowDrills', 'taps', 'drills', 'bends', 'milling', 'forming']) delete part[k];
     }
@@ -352,7 +368,7 @@ async function buildWorkbook(input, result) {
 /* ---------- auto-fill from past cost sheets ---------- */
 
 const PAST_FIELDS = {
-  sheet: ['thicknessMm', 'lengthMm', 'widthMm', 'cutLengthMm', 'laserMin', 'nestCount', 'sheetLengthMm', 'sheetWidthMm', 'bends', 'taps', 'drills', 'flowDrills', 'cuts', 'forming', 'milling'],
+  sheet: ['rmRate', 'thicknessMm', 'lengthMm', 'widthMm', 'cutLengthMm', 'laserMin', 'nestCount', 'sheetLengthMm', 'sheetWidthMm', 'bends', 'taps', 'drills', 'flowDrills', 'cuts', 'forming', 'milling'],
   tube: ['thicknessMm', 'lengthMm', 'tubePerimeterMm', 'tubeKgPerLength', 'nestCount', 'cuts', 'degreeCuts', 'flowDrills', 'taps', 'drills', 'bends', 'forming', 'milling'],
   bought: ['price'],
   manual: [],

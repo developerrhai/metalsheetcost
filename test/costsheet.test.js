@@ -6,6 +6,7 @@ const path = require('node:path');
 const ExcelJS = require('exceljs');
 const { calcPart, calcSheet, cleanNorms, parseWorkbook, nest, draftFromModel, autofill } = require('../src/costsheet');
 const { createApp } = require('../server');
+const { buildCustomerWorkbook, isTemplate } = require('../src/customerformat');
 
 const norms = cleanNorms();
 
@@ -202,4 +203,40 @@ test('empty fields are filled from past sheets, and known values are kept', () =
   assert.strictEqual(repeat.norms.assembliesPerShift, 40);
   assert.strictEqual(repeat.customer, 'Steelcase');
   assert.strictEqual(repeat.readParts.length, 4);
+});
+
+test('the Excel download follows the customer layout, with live formulas', async () => {
+  const template = new ExcelJS.Workbook();
+  const main = template.addWorksheet('sheet1');
+  Object.entries({ B5: 'Sr No', B6: 1, B7: 2, C10: 'Assy Cost', C11: 'Welding', O11: 100, C13: 'Total Manpower', C14: 'Material', C15: 'Grand Total/12 Hr Shift', C16: 'Assy/12 Hr', C17: 'Final Assy Cost', C19: 'Area sqm', C20: 'Rate/sqm AW', C22: 'Final Cost/Assy', K22: 'RM Cost', U22: 'Grand total' })
+    .forEach(([a, v]) => { main.getCell(a).value = v; });
+  const part = template.addWorksheet('plate');
+  part.getCell('AH3').value = 'LASER (MIN)';
+  part.getCell('AB8').value = { formula: 'Z8-AA8' };
+  const buffer = Buffer.from(await template.xlsx.writeBuffer());
+  assert.strictEqual(await isTemplate(buffer), true);
+  assert.strictEqual(await isTemplate(await sampleWorkbook()), false);
+
+  const input = {
+    partNumber: 'PN7', norms: cleanNorms({ rmRate: 85, tubeRmRate: 95 }),
+    parts: [
+      { name: 'post', type: 'tube', qty: 2, thicknessMm: 2, tubePerimeterMm: 160, lengthMm: 685, taps: 2 },
+      { name: 'cover', type: 'sheet', qty: 1, thicknessMm: 2, lengthMm: 810, widthMm: 200, laserMin: 5.28, bends: 2, rmRate: 74 },
+      { name: 'nut', type: 'bought', qty: 20, price: 3 },
+    ],
+  };
+  const result = calcSheet(input);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await buildCustomerWorkbook(buffer, input, result));
+  assert.deepStrictEqual(book.worksheets.map((w) => w.name), ['PN7', 'cover']);
+  const s = book.worksheets[0];
+  assert.strictEqual(s.getCell('C7').value, 'cover');
+  assert.strictEqual(s.getCell('N7').value.formula, "'cover'!AD8");
+  assert.strictEqual(s.getCell('K6').value.formula, 'F6*K$4');
+  assert.strictEqual(s.getCell('K4').value, 95);
+  assert.strictEqual(book.getWorksheet('cover').getCell('V4').value, 74);
+  assert.strictEqual(book.getWorksheet('cover').getCell('AH8').value.formula, 'AH4*5.28');
+  let total;
+  s.eachRow((row) => { const u = row.getCell('U').value; if (u?.formula?.startsWith('SUM(K')) total = u.result; });
+  assert.strictEqual(total, result.total);
 });

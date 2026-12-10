@@ -7,14 +7,15 @@ const PROCESS_FIELDS = [['cuts', 'Saw cuts'], ['degreeCuts', 'Angle cuts'], ['fl
 const PART_FIELDS = {
   sheet: [['thicknessMm', 'Thickness (mm)'], ['lengthMm', 'Flat length (mm)'], ['widthMm', 'Flat width (mm)'], ['cutLengthMm', 'Laser cut length (mm)'],
     ['laserMin', 'Laser minutes (blank = from cut length)'], ['nestCount', 'Parts per sheet (blank = automatic)'],
-    ['sheetLengthMm', 'Sheet length (blank = standard)'], ['sheetWidthMm', 'Sheet width (blank = standard)'], ...PROCESS_FIELDS],
+    ['sheetLengthMm', 'Sheet length (blank = standard)'], ['sheetWidthMm', 'Sheet width (blank = standard)'],
+    ['rmRate', 'Material rate ₹/kg (blank = standard)'], ...PROCESS_FIELDS],
   tube: [['lengthMm', 'Length needed (mm)'], ['tubePerimeterMm', 'Tube perimeter (mm)'], ['thicknessMm', 'Wall thickness (mm)'], ['tubeKgPerLength', 'Tube weight, full length (kg)'],
     ['nestCount', 'Parts per tube (blank = automatic)'], ...PROCESS_FIELDS],
   bought: [['price', 'Price per piece (₹)']],
   manual: [['price', 'Raw material per piece (₹)'], ['otherProcess', 'Process per piece (₹)'], ['areaM2', 'Coating area per piece (m²)']],
 };
 const NORM_GROUPS = [
-  ['Material', [['rmRate', 'Raw material (₹/kg)'], ['scrapRate', 'Scrap sold (₹/kg)'], ['sheetLengthMm', 'Sheet length (mm)'], ['sheetWidthMm', 'Sheet width (mm)'],
+  ['Material', [['rmRate', 'Sheet material (₹/kg)'], ['tubeRmRate', 'Tube material (₹/kg, 0 = same as sheet)'], ['scrapRate', 'Scrap sold (₹/kg)'], ['sheetLengthMm', 'Sheet length (mm)'], ['sheetWidthMm', 'Sheet width (mm)'],
     ['blankAllowanceMm', 'Gap around each part on the sheet (mm)'], ['tubeLengthMm', 'Tube full length (mm)']]],
   ['Process rates', [['laserPerMin', 'Laser (₹/min)'], ['laserMinPerMetrePerMm', 'Laser minutes per metre per mm thickness'], ['perCut', 'Saw cut (₹)'], ['perDegreeCut', 'Angle cut (₹)'],
     ['perFlowDrill', 'Flow-drill hole (₹)'], ['perTap', 'Tapped hole (₹)'], ['perDrill', 'Drilled hole (₹)'], ['perBendStroke', 'Bend stroke (₹)']]],

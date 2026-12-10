@@ -10,6 +10,7 @@ const { openStore } = require('./src/db');
 const learning = require('./src/learning');
 const { readStep } = require('./src/step');
 const sheetCalc = require('./src/costsheet');
+const customerFormat = require('./src/customerformat');
 
 const STATUSES = ['draft', 'sent', 'won', 'lost'];
 const BREAKS = [1, 10, 50, 100, 500];
@@ -227,6 +228,8 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
   /* ---------- cost sheet: part-by-part cost breakup in the customer's format ---------- */
 
   const normsFile = path.join(dataDir, 'sheet-norms.json');
+  // The newest cost sheet in the customer's layout is kept as the model for downloads
+  const templateFile = path.join(dataDir, 'template.xlsx');
   const loadNorms = () => sheetCalc.cleanNorms(fs.existsSync(normsFile) ? JSON.parse(fs.readFileSync(normsFile, 'utf8')) : {});
   const sheetInput = (body) => ({
     partNumber: text(body.partNumber, 60), customer: text(body.customer, 80), note: text(body.note, 500),
@@ -253,6 +256,7 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
       store.saveFile(fileHash, bytes);
       if (isExcel) {
         const parsed = await sheetCalc.parseWorkbook(bytes);
+        if (await customerFormat.isTemplate(bytes)) fs.writeFileSync(templateFile, bytes);
         return res.json({ fileHash, source: 'excel', sheet: { ...parsed, customer: '' } });
       }
       if (mimeType === 'model/step') {
@@ -290,7 +294,10 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
   app.post('/api/sheet/xlsx', async (req, res, next) => {
     try {
       const input = sheetInput(req.body ?? {});
-      const file = await sheetCalc.buildWorkbook(input, sheetCalc.calcSheet(input));
+      const result = sheetCalc.calcSheet(input);
+      const theirs = fs.existsSync(templateFile)
+        ? await customerFormat.buildCustomerWorkbook(fs.readFileSync(templateFile), input, result) : null;
+      const file = theirs ?? await sheetCalc.buildWorkbook(input, result);
       res.set('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.send(file);
     } catch (error) {

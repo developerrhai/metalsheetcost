@@ -55,3 +55,6 @@ Records live in `data/` on the server (`app.db` and `drawings/`). Back that fold
 operation, assembly labour, powder coating, then margins). Upload drawings (PDF / image, read by Gemini as a
 first draft) or an old `.xlsx` cost sheet (read exactly, no AI), edit, save, and download as Excel.
 The formulas are in `src/costsheet.js`. Customer files stay out of Git (`client-samples/`).
+
+The Excel download copies the customer's own layout (summary sheet plus one sheet per part, with live formulas)
+from the last matching sheet uploaded, kept on the server as `data/template.xlsx` (`src/customerformat.js`).
