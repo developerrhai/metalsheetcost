@@ -5,3 +5,4 @@ samples/
 *.log
 *.pem
 deploy_to_ec2.ps1
+client-samples/

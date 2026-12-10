@@ -176,3 +176,24 @@ details ul { padding-left: 18px; margin: 6px 0; }
   #printQuote th, #printQuote td { border: 1px solid #bbb; padding: 8px 10px; text-align: right; }
   #printQuote th:first-child, #printQuote td:first-child { text-align: left; }
 }
+
+/* Cost sheet tab */
+#sheetDrop { min-height: 170px; }
+.reading.inline { position: static; flex-direction: row; justify-content: flex-start; background: var(--brand-soft); padding: 14px 18px; margin-top: 14px; border-radius: 12px; }
+.reading.inline .spinner { width: 24px; height: 24px; border-width: 3px; }
+#view-costsheet .card, #view-costsheet .banner { margin-top: 16px; }
+#view-costsheet label { display: block; font-weight: 600; font-size: .86rem; }
+#view-costsheet label input, #view-costsheet label select, #view-costsheet label textarea { margin-top: 4px; font-weight: 400; }
+.section-title { margin: 26px 0 0; }
+.part-head { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; margin-bottom: 14px; }
+.part-head .grow { flex: 1 1 220px; }
+.part-head .qty { width: 120px; }
+.part-head label:nth-of-type(3) { min-width: 200px; }
+.part-sum { margin-top: 12px; font-size: .86rem; }
+.banner ul { margin: 6px 0 0; padding-left: 20px; }
+.people-row { display: grid; grid-template-columns: minmax(0, 2fr) 110px 190px 40px; gap: 12px; align-items: end; margin-bottom: 10px; }
+#sheetNorms h4 { margin: 18px 0 10px; }
+.lines { margin-top: 12px; }
+.line { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.sheet-row { grid-template-columns: minmax(0, 2fr) 130px 140px; }
+@media (max-width: 700px) { .people-row { grid-template-columns: 1fr 1fr; } .sheet-row { grid-template-columns: 1fr; } }

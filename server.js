@@ -9,6 +9,7 @@ const { readDrawing, embedDrawing } = require('./src/gemini');
 const { openStore } = require('./src/db');
 const learning = require('./src/learning');
 const { readStep } = require('./src/step');
+const sheetCalc = require('./src/costsheet');
 
 const STATUSES = ['draft', 'sent', 'won', 'lost'];
 const BREAKS = [1, 10, 50, 100, 500];
@@ -27,7 +28,7 @@ function sniff(bytes) {
 
 const text = (value, max = 200) => String(value ?? '').trim().slice(0, max);
 
-function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed = embedDrawing }) {
+function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed = embedDrawing, readSheet = sheetCalc.readSheetDrawing }) {
   // STEP files are large text, so the browser sends them compressed
   const unpack = (bytes) => {
     if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
@@ -220,6 +221,91 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
 
   app.delete('/api/jobs/:id', (req, res) => {
     store.deleteJob(findJob(req.params.id).id);
+    res.json({ ok: true });
+  });
+
+  /* ---------- cost sheet: part-by-part cost breakup in the customer's format ---------- */
+
+  const normsFile = path.join(dataDir, 'sheet-norms.json');
+  const loadNorms = () => sheetCalc.cleanNorms(fs.existsSync(normsFile) ? JSON.parse(fs.readFileSync(normsFile, 'utf8')) : {});
+  const sheetInput = (body) => ({
+    partNumber: text(body.partNumber, 60), customer: text(body.customer, 80), note: text(body.note, 500),
+    parts: Array.isArray(body.parts) ? body.parts.slice(0, 60) : [],
+    norms: sheetCalc.cleanNorms(body.norms),
+  });
+
+  app.get('/api/sheet/norms', (req, res) => res.json(loadNorms()));
+  app.put('/api/sheet/norms', (req, res) => {
+    const norms = sheetCalc.cleanNorms(req.body);
+    fs.writeFileSync(normsFile, JSON.stringify(norms, null, 2));
+    res.json(norms);
+  });
+
+  // A PDF or image of the drawings is read by the AI; an Excel cost sheet is read exactly
+  app.post('/api/sheet/read', async (req, res, next) => {
+    try {
+      const { data, fileName } = req.body ?? {};
+      const bytes = Buffer.from(String(data ?? ''), 'base64');
+      const fileHash = crypto.createHash('sha256').update(bytes).digest('hex');
+      const isExcel = bytes.subarray(0, 4).toString('latin1') === 'PK' + String.fromCharCode(3, 4);
+      const mimeType = isExcel ? 'excel' : sniff(bytes);
+      if (!mimeType || mimeType === 'model/step') throw new InputError('Upload a PDF, PNG, JPG or WEBP drawing, or an .xlsx cost sheet');
+      store.saveFile(fileHash, bytes);
+      if (isExcel) {
+        const parsed = await sheetCalc.parseWorkbook(bytes);
+        return res.json({ fileHash, source: 'excel', sheet: { ...parsed, customer: '' } });
+      }
+      if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
+      const result = await readSheet({ data: bytes.toString('base64'), mimeType, apiKey, model });
+      // The raw AI answer is kept as it came, so the app can learn from it later
+      store.saveReading({ hash: fileHash, mime: mimeType, fileName: text(fileName), ai: result.sheet, model: result.model });
+      store.logAnswer({ hash: fileHash, model: result.model, answer: result.sheet, context: { kind: 'cost-sheet' }, usage: result.usage });
+      res.json({
+        fileHash, source: 'ai', assumptions: result.sheet.assumptions ?? [], confidence: result.sheet.confidence,
+        sheet: { ...sheetCalc.draftFromAi(result.sheet), customer: text(result.sheet.customer, 80), norms: loadNorms() },
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/sheet/calc', (req, res) => {
+    const input = sheetInput(req.body ?? {});
+    res.json(sheetCalc.calcSheet(input));
+  });
+
+  app.post('/api/sheet/xlsx', async (req, res, next) => {
+    try {
+      const input = sheetInput(req.body ?? {});
+      const file = await sheetCalc.buildWorkbook(input, sheetCalc.calcSheet(input));
+      res.set('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.send(file);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/sheets', (req, res) => res.json(store.sheets().map((s) => ({
+    id: s.id, updatedAt: s.updated_at, partNumber: s.part_number, customer: s.customer, total: s.total,
+  }))));
+  const findSheet = (id) => {
+    const sheet = store.sheet(Number(id));
+    if (!sheet) throw Object.assign(new Error('Cost sheet not found'), { status: 404 });
+    return sheet;
+  };
+  app.get('/api/sheets/:id', (req, res) => res.json(findSheet(req.params.id)));
+  const saveSheet = (id, body) => {
+    const input = sheetInput(body ?? {});
+    const result = sheetCalc.calcSheet(input);
+    return store.saveSheet(id, { fileHash: text(body.fileHash, 80) || null, partNumber: input.partNumber, customer: input.customer, total: result.total, input });
+  };
+  app.post('/api/sheets', (req, res) => res.status(201).json(saveSheet(null, req.body)));
+  app.put('/api/sheets/:id', (req, res) => {
+    findSheet(req.params.id);
+    res.json(saveSheet(Number(req.params.id), req.body));
+  });
+  app.delete('/api/sheets/:id', (req, res) => {
+    if (!store.deleteSheet(Number(req.params.id))) throw Object.assign(new Error('Cost sheet not found'), { status: 404 });
     res.json({ ok: true });
   });
 

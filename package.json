@@ -6,7 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node --env-file=.env server.js",
-    "test": "node --test test/app.test.js",
+    "test": "node --test test/app.test.js test/costsheet.test.js",
     "read-samples": "node --env-file=.env test/read-samples.js"
   },
   "engines": {
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "occt-import-js": "^0.0.23"
   }

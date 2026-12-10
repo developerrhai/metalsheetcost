@@ -24,6 +24,10 @@ function openStore(dataDir) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, file_hash TEXT NOT NULL, model TEXT,
       answer_json TEXT NOT NULL, context_json TEXT, usage_json TEXT
     );
+    CREATE TABLE IF NOT EXISTS sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      file_hash TEXT, part_number TEXT, customer TEXT, input_json TEXT NOT NULL, total REAL NOT NULL
+    );
   `);
 
   const toJob = (row) => row && {
@@ -96,6 +100,24 @@ function openStore(dataDir) {
       db.prepare(`UPDATE jobs SET ${sets} WHERE id = @id`).run({ ...data, id });
       return this.job(id);
     },
+    sheets: () => db.prepare('SELECT id, created_at, updated_at, part_number, customer, total FROM sheets ORDER BY updated_at DESC, id DESC').all(),
+    sheet(id) {
+      const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(id);
+      return row && { id: row.id, createdAt: row.created_at, updatedAt: row.updated_at, fileHash: row.file_hash, total: row.total, ...parse(row.input_json) };
+    },
+    saveSheet(id, { fileHash, partNumber, customer, total, input }) {
+      const now = new Date().toISOString();
+      const json = JSON.stringify(input);
+      if (id) {
+        const changed = db.prepare('UPDATE sheets SET updated_at = ?, file_hash = ?, part_number = ?, customer = ?, input_json = ?, total = ? WHERE id = ?')
+          .run(now, fileHash ?? null, partNumber, customer, json, total, id).changes;
+        return changed ? this.sheet(id) : null;
+      }
+      const result = db.prepare('INSERT INTO sheets (created_at, updated_at, file_hash, part_number, customer, input_json, total) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(now, now, fileHash ?? null, partNumber, customer, json, total);
+      return this.sheet(result.lastInsertRowid);
+    },
+    deleteSheet: (id) => db.prepare('DELETE FROM sheets WHERE id = ?').run(id).changes > 0,
     deleteJob: (id) => db.prepare('DELETE FROM jobs WHERE id = ?').run(id).changes > 0,
     close: () => db.close(),
   };

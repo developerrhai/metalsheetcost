@@ -23,6 +23,7 @@
       <div class="brand"><div class="logo small">R</div><div><strong>RHAITech</strong><span>Cost Estimator</span></div></div>
       <nav>
         <a href="#new" data-view="new">＋ <span>New estimate</span></a>
+        <a href="#costsheet" data-view="costsheet">▤ <span>Cost sheet</span></a>
         <a href="#history" data-view="history">☰ <span>History</span></a>
         <a href="#insights" data-view="insights">◔ <span>Learning</span></a>
         <a href="#rates" data-view="rates">₹ <span>Rate card</span></a>
@@ -101,6 +102,63 @@
         </div>
       </section>
 
+      <section id="view-costsheet" hidden>
+        <div class="page-head">
+          <div><h2>Cost sheet</h2><p>The part-by-part cost breakup your customer asks for. Upload the drawings (PDF or image) or an old Excel cost sheet.</p></div>
+          <button type="button" class="btn" id="sheetNew">New cost sheet</button>
+        </div>
+
+        <label id="sheetDrop" class="drop">
+          <input id="sheetFile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.xlsx">
+          <div class="drop-icon">⇪</div>
+          <strong>Drop the drawings (PDF / image) or an Excel cost sheet here, or click to choose</strong>
+          <span>The AI reads the part list from drawings. An Excel cost sheet (.xlsx) is read exactly. You can always type the values yourself below.</span>
+        </label>
+        <div id="sheetReading" class="reading inline" hidden><div class="spinner"></div><strong id="sheetReadingText">Reading…</strong></div>
+
+        <div id="sheetWork" hidden>
+          <div id="sheetBanner" class="banner warn" hidden></div>
+
+          <div class="card" id="sheetHeader">
+            <h3>Product</h3>
+            <div class="grid">
+              <label>Part / assembly number<input name="partNumber" maxlength="60" placeholder="Example: PN32138"></label>
+              <label>Customer<input name="customer" maxlength="80"></label>
+            </div>
+            <label>Note<textarea name="note" rows="2" maxlength="500"></textarea></label>
+          </div>
+
+          <h3 class="section-title">Parts in one assembly</h3>
+          <div id="sheetParts"></div>
+          <p><button type="button" class="btn" id="sheetAdd">＋ Add a part</button></p>
+
+          <details class="card" id="sheetNormsBox">
+            <summary>Rates and norms used in this cost sheet</summary>
+            <div id="sheetNorms"></div>
+            <div class="actions"><button type="button" class="btn" id="sheetNormsSave">Use these as the starting rates for new cost sheets</button></div>
+          </details>
+
+          <div class="card price">
+            <span class="label">Cost per assembly, before GST</span>
+            <div id="sheetTotal" class="hero">–</div>
+            <div id="sheetError" class="banner warn" hidden></div>
+            <div id="sheetLines" class="lines"></div>
+            <p id="sheetAssy" class="muted"></p>
+            <div class="actions">
+              <button type="button" class="btn primary" id="sheetSave">Save cost sheet</button>
+              <button type="button" class="btn" id="sheetDownload">Download Excel</button>
+              <span class="muted" id="sheetSaveState"></span>
+              <button type="button" class="btn danger push" id="sheetRemove" hidden>Delete</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="sheetListBox" hidden>
+          <h3 class="section-title">Saved cost sheets</h3>
+          <div id="sheetList" class="list"></div>
+        </div>
+      </section>
+
       <section id="view-history" hidden>
         <div class="page-head"><div><h2>History</h2><p>Every saved quote. Open one to update its status or actual price.</p></div></div>
         <div class="toolbar">
@@ -126,5 +184,6 @@
   <div id="toast" role="status" hidden></div>
   <script src="viewer.js"></script>
   <script src="app.js"></script>
+  <script src="costsheet.js"></script>
 </body>
 </html>

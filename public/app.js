@@ -91,9 +91,10 @@ function signOut() {
 
 async function route() {
   const [view, id] = (location.hash.slice(1) || 'new').split('/');
-  const name = ['history', 'insights', 'rates'].includes(view) ? view : 'new';
-  for (const section of ['new', 'history', 'insights', 'rates']) $('view-' + section).hidden = section !== name;
+  const name = ['costsheet', 'history', 'insights', 'rates'].includes(view) ? view : 'new';
+  for (const section of ['new', 'costsheet', 'history', 'insights', 'rates']) $('view-' + section).hidden = section !== name;
   for (const link of document.querySelectorAll('nav a')) link.classList.toggle('active', link.dataset.view === name);
+  if (name === 'costsheet') await showCostSheet();
   if (name === 'history') await showHistory();
   if (name === 'insights') await showInsights();
   if (name === 'rates') showRates();

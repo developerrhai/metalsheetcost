@@ -48,3 +48,10 @@ No model is trained. The app uses your own records:
 - Similar past parts (same material, process and close weight) are shown beside the price.
 
 Records live in `data/` on the server (`app.db` and `drawings/`). Back that folder up.
+
+## Cost sheet tab
+
+`#costsheet` makes the part-by-part cost breakup a customer asks for (raw material with scrap, process per
+operation, assembly labour, powder coating, then margins). Upload drawings (PDF / image, read by Gemini as a
+first draft) or an old `.xlsx` cost sheet (read exactly, no AI), edit, save, and download as Excel.
+The formulas are in `src/costsheet.js`. Customer files stay out of Git (`client-samples/`).
