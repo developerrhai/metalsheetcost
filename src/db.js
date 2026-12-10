@@ -101,6 +101,8 @@ function openStore(dataDir) {
       return this.job(id);
     },
     sheets: () => db.prepare('SELECT id, created_at, updated_at, part_number, customer, total FROM sheets ORDER BY updated_at DESC, id DESC').all(),
+    // Past cost sheets, newest first, used to fill in new ones
+    sheetHistory: () => db.prepare('SELECT input_json FROM sheets ORDER BY updated_at DESC, id DESC LIMIT 300').all().map((r) => parse(r.input_json)),
     sheet(id) {
       const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(id);
       return row && { id: row.id, createdAt: row.created_at, updatedAt: row.updated_at, fileHash: row.file_hash, total: row.total, ...parse(row.input_json) };

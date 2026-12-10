@@ -6,8 +6,9 @@ const PROCESS_FIELDS = [['cuts', 'Saw cuts'], ['degreeCuts', 'Angle cuts'], ['fl
   ['drills', 'Drilled holes'], ['bends', 'Bends (strokes)'], ['forming', 'Forming (₹)'], ['milling', 'Milling (₹)']];
 const PART_FIELDS = {
   sheet: [['thicknessMm', 'Thickness (mm)'], ['lengthMm', 'Flat length (mm)'], ['widthMm', 'Flat width (mm)'], ['cutLengthMm', 'Laser cut length (mm)'],
-    ['laserMin', 'Laser minutes (blank = from cut length)'], ['nestCount', 'Parts per sheet (blank = automatic)'], ...PROCESS_FIELDS],
-  tube: [['tubeKgPerLength', 'Tube weight, full length (kg)'], ['lengthMm', 'Length needed (mm)'], ['tubePerimeterMm', 'Tube perimeter (mm)'],
+    ['laserMin', 'Laser minutes (blank = from cut length)'], ['nestCount', 'Parts per sheet (blank = automatic)'],
+    ['sheetLengthMm', 'Sheet length (blank = standard)'], ['sheetWidthMm', 'Sheet width (blank = standard)'], ...PROCESS_FIELDS],
+  tube: [['lengthMm', 'Length needed (mm)'], ['tubePerimeterMm', 'Tube perimeter (mm)'], ['thicknessMm', 'Wall thickness (mm)'], ['tubeKgPerLength', 'Tube weight, full length (kg)'],
     ['nestCount', 'Parts per tube (blank = automatic)'], ...PROCESS_FIELDS],
   bought: [['price', 'Price per piece (₹)']],
   manual: [['price', 'Raw material per piece (₹)'], ['otherProcess', 'Process per piece (₹)'], ['areaM2', 'Coating area per piece (m²)']],
@@ -80,6 +81,37 @@ function renderSheet() {
   renderNorms();
 }
 
+// A field the price cannot be worked out without, and that nothing has filled yet
+function stillNeeded(part, key) {
+  const has = (k) => part[k] !== undefined && part[k] !== null && part[k] !== '';
+  if (has(key)) return false;
+  if (part.type === 'sheet') return ['thicknessMm', 'lengthMm', 'widthMm'].includes(key) || (key === 'cutLengthMm' && !has('laserMin'));
+  if (part.type === 'tube') return key === 'lengthMm' || (['tubePerimeterMm', 'thicknessMm'].includes(key) && !has('tubeKgPerLength'));
+  return part.type === 'bought' && key === 'price';
+}
+
+function markField(box, part, key) {
+  const from = part.auto?.[key];
+  const needed = stillNeeded(part, key);
+  box.classList.toggle('check-me', needed);
+  box.classList.toggle('edited', Boolean(from) && !needed);
+  box.querySelector('small').textContent = needed ? 'Please fill this' : from ? `Filled from ${from}` : '';
+}
+
+function partField(part, key, label) {
+  const box = el('label', { className: 'field' }, label);
+  const input = numberInput(part[key], (v) => {
+    part[key] = v;
+    if (part.auto) delete part.auto[key];
+    for (const other of box.parentElement.children) markField(other, part, other.dataset.key);
+  });
+  input.name = key;
+  box.append(input, el('small'));
+  box.dataset.key = key;
+  markField(box, part, key);
+  return box;
+}
+
 function numberInput(value, onInput, attrs = {}) {
   const input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: value ?? '', ...attrs });
   input.addEventListener('input', () => { onInput(input.value); recalc(); });
@@ -90,6 +122,14 @@ function renderParts() {
   $('sheetParts').replaceChildren(...sheet.parts.map((part, index) => {
     const name = el('input', { value: part.name ?? '', placeholder: 'Part name', maxLength: 80 });
     name.addEventListener('input', () => { part.name = name.value; recalc(); });
+    // A name seen before brings its values with it
+    name.addEventListener('change', guard(async () => {
+      const filled = await api('sheet/autofill', 'POST', { part });
+      if (sheet.parts[index] !== part || !filled.auto) return;
+      Object.assign(part, filled);
+      renderParts();
+      recalc();
+    }));
     const type = el('select', {}, ...SHEET_TYPES.map(([value, label]) => el('option', { value, textContent: label, selected: value === part.type })));
     type.addEventListener('change', () => { part.type = type.value; renderParts(); recalc(); });
     const remove = el('button', { type: 'button', className: 'btn ghost danger', textContent: 'Remove', title: 'Remove this part' });
@@ -100,8 +140,7 @@ function renderParts() {
         el('label', { className: 'qty' }, 'Qty in one assembly', numberInput(part.qty, (v) => { part.qty = v; }, { min: 1 })),
         el('label', {}, 'Type', type),
         remove),
-      el('div', { className: 'grid' }, ...PART_FIELDS[part.type].map(([key, label]) =>
-        el('label', {}, label, numberInput(part[key], (v) => { part[key] = v; })))),
+      el('div', { className: 'grid' }, ...PART_FIELDS[part.type].map(([key, label]) => partField(part, key, label))),
       el('div', { className: 'part-sum muted' }));
     card.querySelector('.part-sum').dataset.index = index;
     return card;
@@ -163,6 +202,8 @@ function showSheetResult() {
     const d = p.detail;
     const extra = p.type === 'sheet' || p.type === 'tube'
       ? ` · ${d.perSheet} per ${p.type === 'sheet' ? 'sheet' : 'tube'}, scrap ${d.scrapKg} kg` : '';
+    const weight = box.closest('.part-card').querySelector('[name=tubeKgPerLength]');
+    if (weight) weight.placeholder = d.tubeKg ? `${d.tubeKg} (calculated)` : '';
     box.textContent = `Material ${money(p.rmPerPc)} + process ${money(p.processPerPc)} = ${money(p.perPiece)} per piece × ${p.qty} = ${money(p.total)}${extra}`;
   });
 }
@@ -170,19 +211,34 @@ function showSheetResult() {
 /* ---------- reading a file ---------- */
 
 async function readSheetFile(file) {
-  if (file.size > 4 * 1024 * 1024) throw new Error('File is too large (4 MB maximum)');
+  const isModel = isStep(file.name);
+  if (file.size > (isModel ? 8 : 4) * 1024 * 1024) throw new Error(`File is too large (${isModel ? 8 : 4} MB maximum)`);
   const isExcel = /\.xlsx$/i.test(file.name);
   $('sheetReading').hidden = false;
-  $('sheetReadingText').textContent = isExcel ? 'Reading the Excel file…' : 'Reading the drawings. A big PDF can take a minute…';
+  $('sheetReadingText').textContent = isModel ? 'Measuring the 3D model…' : isExcel ? 'Reading the Excel file…' : 'Reading the drawings. A big PDF can take a minute…';
   try {
-    const result = await api('sheet/read', 'POST', { data: await toBase64(file), fileName: file.name });
+    // STEP files are large text, so they are sent compressed
+    const body = isModel ? await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob() : file;
+    const result = await api('sheet/read', 'POST', { data: await toBase64(body), fileName: file.name });
     const notes = [];
     if (result.source === 'ai') {
       notes.push(el('strong', { textContent: 'The AI made a first draft from the drawings. Please check every part.' }));
       notes.push(el('p', { textContent: 'Tube weight is not on drawings, so enter it for tube parts. Flat sizes of bent parts and laser cut lengths are estimates.' }));
       if (result.assumptions?.length) notes.push(el('ul', {}, ...result.assumptions.slice(0, 8).map((t) => el('li', { textContent: t }))));
+    } else if (result.source === 'model') {
+      notes.push(el('strong', { textContent: 'Parts and sizes were measured from your 3D model. Please check them.' }));
+      notes.push(el('p', { textContent: 'Tapped holes, welding and prices of bought items are not in the model, so add them yourself.' }));
+      notes.push(el('ul', {}, ...result.notes.slice(0, 12).map((t) => el('li', { textContent: t }))));
     } else {
       notes.push(el('strong', { textContent: 'The Excel cost sheet was read. Values come from the file, so you can change them and compare.' }));
+      notes.push(el('p', { textContent: 'Press “Save cost sheet” and the app will use these values to fill in new sheets.' }));
+    }
+    const past = result.sheet.parts.filter((p) => Object.keys(p.auto ?? {}).length).length;
+    if (past) notes.push(el('p', { textContent: `${past} part(s) were filled in from your saved cost sheets (blue fields).` }));
+    if (result.sheet.repeatOf) {
+      notes.splice(0, notes.length,
+        el('strong', { textContent: `You costed ${result.sheet.repeatOf} before, so your saved parts and rates are filled in.` }),
+        el('p', { textContent: `Check whether the new file has changed. It shows: ${result.sheet.readParts.join(', ')}.` }));
     }
     openSheet({ ...sheetBlank(), ...result.sheet, fileHash: result.fileHash, norms: { ...sheetNorms, ...(result.sheet.norms ?? {}) } }, notes);
   } finally {

@@ -4,7 +4,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const ExcelJS = require('exceljs');
-const { calcPart, calcSheet, cleanNorms, parseWorkbook, nest } = require('../src/costsheet');
+const { calcPart, calcSheet, cleanNorms, parseWorkbook, nest, draftFromModel, autofill } = require('../src/costsheet');
 const { createApp } = require('../server');
 
 const norms = cleanNorms();
@@ -28,13 +28,13 @@ test('a tube part uses the whole tube and gets scrap back', () => {
 
 test('margins follow the customer formulas', () => {
   const r = calcSheet({ parts: [{ name: 'x', type: 'bought', price: 100 }], norms: { people: [], consumablesPerShift: 0 } });
-  // material 100 only: ICC 1.5, rejection 5, packaging 5, profit 10, transport 2% of 121.5
+  // material 100 only: ICC 1.5, rejection 5, packaging 25, profit 10, transport 2% of 141.5
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l.amount]));
   assert.strictEqual(by['ICC on material'], 1.5);
   assert.strictEqual(by.Rejection, 5);
   assert.strictEqual(by.Profit, 10);
-  assert.strictEqual(by.Transport, 2.43);
-  assert.strictEqual(r.total, 123.93);
+  assert.strictEqual(by.Transport, 2.83);
+  assert.strictEqual(r.total, 144.33);
 });
 
 test('assembly labour is shared by the assemblies made in one shift', () => {
@@ -139,8 +139,67 @@ test('an Excel upload is read without the AI, and other files are refused', asyn
   assert.strictEqual(excel.body.sheet.parts.length, 3);
   const text = await call('sheet/read', 'POST', { data: Buffer.from('hello').toString('base64') });
   assert.strictEqual(text.status, 400);
-  const step = await call('sheet/read', 'POST', { data: Buffer.from('ISO-10303-21;').toString('base64') });
-  assert.strictEqual(step.status, 400);
+  const broken = await call('sheet/read', 'POST', { data: Buffer.from('ISO-10303-21;').toString('base64') });
+  assert.strictEqual(broken.status, 400);
   const bad = await call('sheet/calc', 'POST', { parts: [{ name: 'x', type: 'sheet' }] });
   assert.strictEqual(bad.status, 400);
+});
+
+test('a STEP model fills the part list without the AI', async (t) => {
+  const call = await serve(t, async () => { throw new Error('the AI must not be used'); });
+  const data = fs.readFileSync(path.join(__dirname, 'models', 'assembly.step')).toString('base64');
+  const read = await call('sheet/read', 'POST', { data, fileName: 'table.step' });
+  assert.strictEqual(read.body.source, 'model');
+  assert.strictEqual(read.body.sheet.partNumber, 'table');
+  assert.ok(read.body.sheet.parts.length > 1);
+  const priced = await call('sheet/calc', 'POST', read.body.sheet);
+  assert.strictEqual(priced.status, 200);
+  assert.ok(priced.body.total > 0);
+});
+
+test('a flat part bigger than the standard sheet gets its own sheet size and a warning', () => {
+  const model = { parts: [{ name: 'wall', qty: 1, hardware: false, values: { process: 'sheet_metal', thicknessMm: 1, flatLengthMm: 4147, flatWidthMm: 1500, cutLengthMm: 40000, bends: 4 } }] };
+  const draft = draftFromModel(model, norms, require('../src/default-rates.json'));
+  assert.deepStrictEqual([draft.parts[0].sheetLengthMm, draft.parts[0].sheetWidthMm], [4200, 1600]);
+  assert.match(draft.notes.join(' '), /bigger than the standard sheet/);
+  assert.ok(calcSheet({ parts: draft.parts }).total > 0);
+});
+
+test('tube weight is worked out from the section, as in the customer sheet', () => {
+  // 40 x 40 x 2 tube: the customer sheet says 14.318 kg per 6 m
+  const p = calcPart({ name: 'tube', type: 'tube', thicknessMm: 2, tubePerimeterMm: 160, lengthMm: 703 }, norms);
+  assert.strictEqual(p.detail.tubeKg, 14.318);
+  assert.strictEqual(p.rmPerPc, 148.76); // the sheet rounds to 14.32 kg and gets 148.78
+});
+
+test('empty fields are filled from past sheets, and known values are kept', () => {
+  const history = [{
+    partNumber: 'PN1', customer: 'Steelcase', norms: cleanNorms({ assembliesPerShift: 40 }),
+    parts: [{ name: 'Z Bracket', type: 'sheet', thicknessMm: 3, lengthMm: 120, widthMm: 80, laserMin: 0.59, bends: 2 }, { name: 'leveller', type: 'bought', price: 10 }],
+  }];
+  const draft = {
+    partNumber: 'NEW', customer: '', norms,
+    parts: [
+      { name: 'z-bracket', type: 'sheet', thicknessMm: 3, lengthMm: 120, widthMm: 80, laserMin: '', bends: 4 },
+      { name: 'other name, same size', type: 'sheet', thicknessMm: 3, lengthMm: 80, widthMm: 120 },
+      { name: 'Z Bracket', type: 'sheet', thicknessMm: 2, lengthMm: 500, widthMm: 300 },
+      { name: 'Leveller', type: 'bought', price: '' },
+    ],
+  };
+  const filled = autofill(draft, history);
+  assert.strictEqual(filled.parts[0].laserMin, 0.59);
+  assert.strictEqual(filled.parts[0].bends, 4); // what the drawing says wins
+  assert.strictEqual(filled.parts[0].auto.laserMin, 'PN1');
+  assert.strictEqual(filled.parts[1].laserMin, 0.59);
+  assert.strictEqual(filled.parts[2].laserMin, undefined); // same name, different size
+  assert.strictEqual(filled.parts[3].price, 10);
+  assert.strictEqual(filled.norms.assembliesPerShift, 20);
+
+  // The same part number again: the saved sheet comes back whole
+  const repeat = autofill({ ...draft, partNumber: 'pn-1' }, history);
+  assert.deepStrictEqual(repeat.parts.map((p) => p.name), ['Z Bracket', 'leveller']);
+  assert.strictEqual(repeat.parts[1].auto.price, 'PN1');
+  assert.strictEqual(repeat.norms.assembliesPerShift, 40);
+  assert.strictEqual(repeat.customer, 'Steelcase');
+  assert.strictEqual(repeat.readParts.length, 4);
 });

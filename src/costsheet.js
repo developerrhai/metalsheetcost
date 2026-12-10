@@ -1,7 +1,7 @@
 // Cost sheet: the part-by-part cost breakup a customer asks a supplier for.
 // The formulas follow the customer's own Excel cost sheets (raw material with scrap
 // recovery, process cost per operation, assembly labour, powder coating, then margins).
-const { InputError } = require('./costing');
+const { InputError, estimate } = require('./costing');
 
 const DEFAULT_NORMS = {
   rmRate: 85, // ₹ per kg of raw material
@@ -31,7 +31,7 @@ const DEFAULT_NORMS = {
   rejectionPct: 5,
   overheadPct: 10,
   profitPct: 10,
-  packagingPct: 5,
+  packagingPct: 25, // two of the three customer sheets use 25%
   packagingFixed: 0,
   transportPct: 2,
 };
@@ -83,9 +83,12 @@ function calcPart(raw, norms) {
     const w = f('widthMm');
     if (!t || !l || !w) throw new InputError(`${name}: enter thickness, flat length and flat width`);
     const finishKg = (t * l * w * kgPerCm3) / 1000;
-    const sheetKg = (t * norms.sheetLengthMm * norms.sheetWidthMm * kgPerCm3) / 1000;
-    const perSheet = f('nestCount') || nest(l + norms.blankAllowanceMm, w + norms.blankAllowanceMm, norms.sheetLengthMm, norms.sheetWidthMm);
-    if (!perSheet) throw new InputError(`${name}: the part is bigger than a ${norms.sheetLengthMm} × ${norms.sheetWidthMm} sheet`);
+    // A large part may be cut from a bigger sheet or coil than the standard one
+    const sheetL = f('sheetLengthMm') || norms.sheetLengthMm;
+    const sheetW = f('sheetWidthMm') || norms.sheetWidthMm;
+    const sheetKg = (t * sheetL * sheetW * kgPerCm3) / 1000;
+    const perSheet = f('nestCount') || nest(l + norms.blankAllowanceMm, w + norms.blankAllowanceMm, sheetL, sheetW);
+    if (!perSheet) throw new InputError(`${name}: the part is bigger than a ${sheetL} × ${sheetW} sheet. Enter a bigger sheet size for this part`);
     const inputKg = sheetKg / perSheet;
     const scrapKg = Math.max(0, inputKg - finishKg);
     rmPerPc = inputKg * norms.rmRate - scrapKg * norms.scrapRate;
@@ -95,17 +98,20 @@ function calcPart(raw, norms) {
       : (f('cutLengthMm') / 1000) * t * norms.laserMinPerMetrePerMm;
     Object.assign(detail, { finishKg, inputKg, scrapKg, perSheet });
   } else if (type === 'tube') {
-    const kg6 = f('tubeKgPerLength');
     const l = f('lengthMm');
     const perimeter = f('tubePerimeterMm');
-    if (!kg6 || !l) throw new InputError(`${name}: enter the tube weight per ${norms.tubeLengthMm / 1000} m and the length needed`);
+    const wall = f('thicknessMm');
+    // Mild steel square or rectangular tube: wall area (perimeter - 4t) x t, times density
+    const standardKg = wall && perimeter > 4 * wall ? ((perimeter - 4 * wall) * wall * kgPerCm3 * norms.tubeLengthMm) / 1000 : 0;
+    const kg6 = f('tubeKgPerLength') || Math.round(standardKg * 1000) / 1000;
+    if (!kg6 || !l) throw new InputError(`${name}: enter the length needed, and the tube perimeter with wall thickness (or the tube weight)`);
     if (l > norms.tubeLengthMm) throw new InputError(`${name}: the length needed is more than one tube`);
     const perTube = f('nestCount') || Math.floor(norms.tubeLengthMm / l);
     const usedKg = perTube * kg6 / (norms.tubeLengthMm / l);
     const scrapKg = Math.max(0, kg6 - usedKg);
     rmPerPc = (kg6 * norms.rmRate - scrapKg * norms.scrapRate) / perTube;
     areaM2 = (l * perimeter) / 1e6;
-    Object.assign(detail, { finishKg: kg6 / (norms.tubeLengthMm / l), inputKg: kg6 / perTube, scrapKg, perSheet: perTube });
+    Object.assign(detail, { tubeKg: kg6, finishKg: kg6 / (norms.tubeLengthMm / l), inputKg: kg6 / perTube, scrapKg, perSheet: perTube });
   } else if (type === 'bought') {
     rmPerPc = f('price');
   } else {
@@ -278,10 +284,18 @@ async function parseWorkbook(buffer) {
   if (finalRow) {
     const col = (c) => numberOr(at(main, `${c}${finalRow + 1}`));
     const base = col('K') + col('L') + col('M') + col('N');
-    // Make our packaging match theirs, so the grand total agrees with the file
-    if (base && col('O')) clean.packagingFixed = Math.round((col('O') - (clean.packagingPct / 100) * base) * 100) / 100;
+    // Packaging differs from sheet to sheet, so take it from the file's own formula, e.g. 25% *SUM(K36:N36)+145
+    const formula = main.getCell(`O${finalRow + 1}`).formula ?? '';
+    const written = formula.match(/^\s*([\d.]+)\s*%\s*\*\s*SUM\([^)]*\)\s*(?:\+\s*([\d.]+))?\s*$/i);
+    if (written) {
+      clean.packagingPct = Number(written[1]);
+      clean.packagingFixed = Number(written[2] ?? 0);
+    } else if (base && col('O')) {
+      clean.packagingPct = Math.round((col('O') / base) * 10000) / 100;
+      clean.packagingFixed = 0;
+    }
     // Their assembly cost includes a fixed extra; keep it as the extra per assembly
-    if (col('M')) clean.extraPerAssembly = Math.round((col('M') - calc.assembly.perAssembly) * 100) / 100;
+    if (col('M')) clean.extraPerAssembly = Math.max(0, Math.round((col('M') - calc.assembly.perAssembly) * 100) / 100);
   }
   return { partNumber: String(at(main, `C${header - 4}`) ?? at(main, 'C2') ?? '').trim(), parts, norms: clean };
 }
@@ -335,6 +349,95 @@ async function buildWorkbook(input, result) {
   return Buffer.from(await book.xlsx.writeBuffer());
 }
 
+/* ---------- auto-fill from past cost sheets ---------- */
+
+const PAST_FIELDS = {
+  sheet: ['thicknessMm', 'lengthMm', 'widthMm', 'cutLengthMm', 'laserMin', 'nestCount', 'sheetLengthMm', 'sheetWidthMm', 'bends', 'taps', 'drills', 'flowDrills', 'cuts', 'forming', 'milling'],
+  tube: ['thicknessMm', 'lengthMm', 'tubePerimeterMm', 'tubeKgPerLength', 'nestCount', 'cuts', 'degreeCuts', 'flowDrills', 'taps', 'drills', 'bends', 'forming', 'milling'],
+  bought: ['price'],
+  manual: [],
+};
+const empty = (v) => v === '' || v === undefined || v === null;
+const key = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const near = (a, b) => Math.abs(Number(a) - Number(b)) <= 0.02 * Math.max(Number(a), Number(b));
+const hasSize = (p) => Number(p.thicknessMm) > 0 && Number(p.lengthMm) > 0 && Number(p.widthMm) > 0;
+const sameSize = (a, b) => Number(a.thicknessMm) === Number(b.thicknessMm)
+  && ((near(a.lengthMm, b.lengthMm) && near(a.widthMm, b.widthMm)) || (near(a.lengthMm, b.widthMm) && near(a.widthMm, b.lengthMm)));
+
+// `history` is past cost sheets, newest first. Only empty fields are filled; nothing already known is replaced.
+function autofillPart(part, history) {
+  const past = history.flatMap((sheet) => (sheet.parts ?? []).map((p) => ({ p, from: sheet.partNumber || 'a past sheet' })))
+    .filter(({ p }) => p.type === part.type);
+  const named = key(part.name) ? past.filter(({ p }) => key(p.name) === key(part.name)) : [];
+  // The same name with a different size is a different part
+  const match = named.find(({ p }) => part.type !== 'sheet' || !hasSize(part) || sameSize(part, p))
+    ?? (part.type === 'sheet' && hasSize(part) ? past.find(({ p }) => hasSize(p) && sameSize(part, p)) : undefined);
+  if (!match) return part;
+  const filled = { ...part, auto: { ...part.auto } };
+  for (const field of PAST_FIELDS[part.type] ?? []) {
+    if (empty(filled[field]) && !empty(match.p[field])) {
+      filled[field] = match.p[field];
+      filled.auto[field] = match.from;
+    }
+  }
+  return filled;
+}
+
+// A product costed before comes back as it was saved: the person has already checked it.
+// Otherwise single parts are filled from whatever past sheets know about them.
+function autofill(sheet, history) {
+  const same = key(sheet.partNumber) ? history.find((h) => key(h.partNumber) === key(sheet.partNumber) && h.parts?.length) : undefined;
+  if (!same) return { ...sheet, parts: sheet.parts.map((p) => autofillPart(p, history)) };
+  const parts = structuredClone(same.parts).map((p) => ({
+    ...p,
+    auto: Object.fromEntries((PAST_FIELDS[p.type] ?? []).filter((f) => !empty(p[f])).map((f) => [f, same.partNumber])),
+  }));
+  return {
+    ...sheet,
+    customer: sheet.customer || same.customer || '',
+    norms: structuredClone(same.norms ?? sheet.norms),
+    parts,
+    repeatOf: same.partNumber,
+    // What was read this time, so a changed drawing is noticed
+    readParts: sheet.parts.map((p) => `${p.name} × ${p.qty}`),
+  };
+}
+
+/* ---------- a 3D model (STEP) ---------- */
+
+// Sizes are measured from the model, so no AI is used. A STEP file does not say the material.
+function draftFromModel(model, norms, rates) {
+  const notes = ['A STEP file does not say the material. The rates here are for mild steel (CRCA), so change them if it is something else.'];
+  const up = (mm) => Math.ceil(mm / 100) * 100;
+  const parts = model.parts.slice(0, 60).map((p) => {
+    const v = p.values;
+    const base = { name: String(p.name).slice(0, 80), qty: p.qty };
+    if (p.hardware) {
+      notes.push(`${base.name}: looks like a bought item. Enter its price.`);
+      return { ...base, type: 'bought', price: '' };
+    }
+    if (v.process === 'sheet_metal') {
+      const part = {
+        ...base, type: 'sheet', thicknessMm: v.thicknessMm, lengthMm: v.flatLengthMm, widthMm: v.flatWidthMm,
+        cutLengthMm: v.cutLengthMm, bends: v.bends || '',
+      };
+      const l = v.flatLengthMm + norms.blankAllowanceMm;
+      const w = v.flatWidthMm + norms.blankAllowanceMm;
+      if (!nest(l, w, norms.sheetLengthMm, norms.sheetWidthMm)) {
+        Object.assign(part, { sheetLengthMm: up(l), sheetWidthMm: up(w) });
+        notes.push(`${base.name}: flat size ${v.flatLengthMm} × ${v.flatWidthMm} mm is bigger than the standard sheet. Check how you will make it (bigger sheet, coil or joined pieces).`);
+      }
+      return part;
+    }
+    // The cost sheet has no machining formulas, so a machined part is priced from the rate card
+    const quote = estimate({ ...v, process: 'machining', material: 'ms', quantity: 1 }, rates);
+    const amount = (...labels) => round(quote.lines.filter((x) => labels.includes(x.label)).reduce((s, x) => s + x.amount, 0));
+    notes.push(`${base.name}: a machined part. Material and machining cost come from your Rate card.`);
+    return { ...base, type: 'manual', price: amount('Raw block'), otherProcess: amount('Machining', 'Machine setup'), areaM2: '' };
+  });
+  return { parts, notes };
+}
+
 /* ---------- AI reading of the drawing set ---------- */
 
 const NUMBER = { type: 'NUMBER' };
@@ -366,7 +469,7 @@ List every part that has to be made or bought, once each, with the quantity used
 - For "sheet": thicknessMm, and lengthMm and widthMm of the FLAT blank (unfolded). If the drawing shows only the folded shape, add up the legs and bend allowances and say so in assumptions.
 - cutLengthMm: total length of the laser cut (outer edge plus every hole and slot). Estimate it from the dimensions.
 - bends: number of bends. drills: drilled holes. taps: tapped holes (M4, M5, M6 and so on).
-- For "tube": lengthMm is the cut length, tubePerimeterMm is the outside perimeter of the section. Other sheet fields are 0.
+- For "tube": lengthMm is the cut length, tubePerimeterMm is the outside perimeter of the section, thicknessMm is the wall thickness (usually 1.2 to 2 mm if not stated, and say so). Other sheet fields are 0.
 - For "bought": only name and qty, other numbers 0.
 - Put the stated material in "material". Use 0 for anything the drawing does not give. List every guess in "assumptions".
 - partNumber: the number of the main drawing. finish: for example "powder coated".
@@ -419,4 +522,4 @@ function draftFromAi(ai) {
   };
 }
 
-module.exports = { DEFAULT_NORMS, cleanNorms, calcSheet, calcPart, parseWorkbook, buildWorkbook, readSheetDrawing, draftFromAi, nest };
+module.exports = { DEFAULT_NORMS, cleanNorms, calcSheet, calcPart, parseWorkbook, buildWorkbook, readSheetDrawing, draftFromAi, draftFromModel, autofill, autofillPart, nest };

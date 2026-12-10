@@ -104,15 +104,15 @@
 
       <section id="view-costsheet" hidden>
         <div class="page-head">
-          <div><h2>Cost sheet</h2><p>The part-by-part cost breakup your customer asks for. Upload the drawings (PDF or image) or an old Excel cost sheet.</p></div>
+          <div><h2>Cost sheet</h2><p>The part-by-part cost breakup your customer asks for. Upload a STEP model, the drawings (PDF or image) or an old Excel cost sheet.</p></div>
           <button type="button" class="btn" id="sheetNew">New cost sheet</button>
         </div>
 
         <label id="sheetDrop" class="drop">
-          <input id="sheetFile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.xlsx">
+          <input id="sheetFile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.xlsx,.stp,.step">
           <div class="drop-icon">⇪</div>
-          <strong>Drop the drawings (PDF / image) or an Excel cost sheet here, or click to choose</strong>
-          <span>The AI reads the part list from drawings. An Excel cost sheet (.xlsx) is read exactly. You can always type the values yourself below.</span>
+          <strong>Drop a 3D model (STEP), drawings (PDF / image) or an Excel cost sheet here, or click to choose</strong>
+          <span>A STEP model is measured exactly. The AI reads the part list from drawings. An Excel cost sheet (.xlsx) is read exactly. You can always type the values yourself below.</span>
         </label>
         <div id="sheetReading" class="reading inline" hidden><div class="spinner"></div><strong id="sheetReadingText">Reading…</strong></div>
 

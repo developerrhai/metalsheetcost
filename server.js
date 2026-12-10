@@ -245,15 +245,22 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
   app.post('/api/sheet/read', async (req, res, next) => {
     try {
       const { data, fileName } = req.body ?? {};
-      const bytes = Buffer.from(String(data ?? ''), 'base64');
+      const bytes = unpack(Buffer.from(String(data ?? ''), 'base64'));
       const fileHash = crypto.createHash('sha256').update(bytes).digest('hex');
       const isExcel = bytes.subarray(0, 4).toString('latin1') === 'PK' + String.fromCharCode(3, 4);
       const mimeType = isExcel ? 'excel' : sniff(bytes);
-      if (!mimeType || mimeType === 'model/step') throw new InputError('Upload a PDF, PNG, JPG or WEBP drawing, or an .xlsx cost sheet');
+      if (!mimeType) throw new InputError('Upload a STEP (.stp) model, a PDF, PNG, JPG or WEBP drawing, or an .xlsx cost sheet');
       store.saveFile(fileHash, bytes);
       if (isExcel) {
         const parsed = await sheetCalc.parseWorkbook(bytes);
         return res.json({ fileHash, source: 'excel', sheet: { ...parsed, customer: '' } });
+      }
+      if (mimeType === 'model/step') {
+        const measured = await readStep(bytes).catch((error) => { throw new InputError(error.message); });
+        const norms = loadNorms();
+        const draft = sheetCalc.draftFromModel(measured, norms, loadRates());
+        const partNumber = text(fileName, 60).replace(/\.(stp|step)$/i, '');
+        return res.json({ fileHash, source: 'model', notes: draft.notes, sheet: sheetCalc.autofill({ partNumber, customer: '', parts: draft.parts, norms }, store.sheetHistory()) });
       }
       if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
       const result = await readSheet({ data: bytes.toString('base64'), mimeType, apiKey, model });
@@ -262,11 +269,17 @@ function createApp({ password, apiKey, model, dataDir, read = readDrawing, embed
       store.logAnswer({ hash: fileHash, model: result.model, answer: result.sheet, context: { kind: 'cost-sheet' }, usage: result.usage });
       res.json({
         fileHash, source: 'ai', assumptions: result.sheet.assumptions ?? [], confidence: result.sheet.confidence,
-        sheet: { ...sheetCalc.draftFromAi(result.sheet), customer: text(result.sheet.customer, 80), norms: loadNorms() },
+        sheet: sheetCalc.autofill({ ...sheetCalc.draftFromAi(result.sheet), customer: text(result.sheet.customer, 80), norms: loadNorms() }, store.sheetHistory()),
       });
     } catch (error) {
       next(error);
     }
+  });
+
+  app.post('/api/sheet/autofill', (req, res) => {
+    const part = req.body?.part;
+    if (!part || typeof part !== 'object') throw new InputError('Part is missing');
+    res.json(sheetCalc.autofillPart(part, store.sheetHistory()));
   });
 
   app.post('/api/sheet/calc', (req, res) => {
